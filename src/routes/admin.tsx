@@ -532,87 +532,50 @@ function UserTable({
     }
   }
 
-  function downloadDriverRatingRankingPdf() {
+  async function downloadDriverRatingRankingPdf() {
     if (visibleDriverRatingRanking.length === 0) return;
     try {
-      const pdf = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+      const pdf = new jsPDF({ orientation: "landscape" });
       const pageWidth = pdf.internal.pageSize.getWidth();
       const pageHeight = pdf.internal.pageSize.getHeight();
-      const margin = 12;
       const columns = [
         { title: "Puesto", width: 18 },
         { title: "Chofer", width: 66 },
-        { title: "Código", width: 32 },
+        { title: "Código de chofer", width: 32 },
         { title: "Línea", width: 64 },
-        { title: "Promedio", width: 32 },
+        { title: "Promedio de estrellas", width: 32 },
         { title: "Calificaciones", width: 36 },
       ];
-      const tableWidth = columns.reduce((total, column) => total + column.width, 0);
-      const left = Math.max(margin, (pageWidth - tableWidth) / 2);
-      let y = 0;
+      let y = await addReportPdfHeader(
+        pdf,
+        "Ranking de choferes",
+        `${driverRatingRankingLimit === "all" ? "Todos los choferes" : `Top ${driverRatingRankingLimit}`} · ${visibleDriverRatingRanking.length} choferes`,
+      );
+      pdf.setFont("helvetica", "bold");
+      pdf.setFontSize(12);
+      pdf.setTextColor(17, 24, 39);
+      pdf.text("Detalle del ranking", 14, y);
+      y += 7;
 
-      const drawHeader = (includeTitle: boolean) => {
-        if (includeTitle) {
-          pdf.setFont("helvetica", "bold");
-          pdf.setFontSize(16);
-          pdf.setTextColor(7, 71, 131);
-          pdf.text("QR Pago Justo - Ranking de choferes", margin, 16);
-          pdf.setFont("helvetica", "normal");
-          pdf.setFontSize(9);
-          pdf.setTextColor(71, 85, 105);
-          pdf.text(
-            `Reporte ${driverRatingRankingLimit === "all" ? "completo" : `Top ${driverRatingRankingLimit}`} · ${visibleDriverRatingRanking.length} choferes`,
-            margin,
-            22,
-          );
-          y = 29;
-        } else {
-          y = margin;
-        }
-
-        pdf.setFillColor(7, 71, 131);
-        pdf.setTextColor(255, 255, 255);
-        pdf.setFont("helvetica", "bold");
-        pdf.setFontSize(8);
-        let x = left;
-        for (const column of columns) {
-          pdf.rect(x, y, column.width, 8, "F");
-          pdf.text(column.title, x + 2, y + 5.3);
-          x += column.width;
-        }
-        y += 8;
-        pdf.setTextColor(17, 24, 39);
-        pdf.setFont("helvetica", "normal");
-      };
-
-      drawHeader(true);
-      visibleDriverRatingRanking.forEach((driver, index) => {
-        const values = [
+      drawBorderedPdfTable(
+        pdf,
+        columns.map(({ title, width }) => ({ title, width })),
+        visibleDriverRatingRanking.map((driver, index) => [
           String(index + 1),
           driver.name,
           driver.driverCode,
           driver.transportLine,
           `${driver.averageRating.toFixed(2)} / 5`,
           String(driver.ratingCount),
-        ];
-        const linesByCell = values.map((value, cellIndex) =>
-          pdf.splitTextToSize(value || "—", columns[cellIndex].width - 4),
-        );
-        const rowHeight = Math.max(8, ...linesByCell.map((lines) => lines.length * 4 + 3));
-        if (y + rowHeight > pageHeight - margin) {
-          pdf.addPage();
-          drawHeader(false);
-        }
-
-        let x = left;
-        columns.forEach((column, cellIndex) => {
-          pdf.setDrawColor(203, 213, 225);
-          pdf.rect(x, y, column.width, rowHeight);
-          pdf.text(linesByCell[cellIndex], x + 2, y + 5);
-          x += column.width;
-        });
-        y += rowHeight;
-      });
+        ]),
+        {
+          x: 14,
+          y,
+          width: pageWidth - 28,
+          pageHeight,
+          bottomMargin: 14,
+        },
+      );
 
       pdf.save(`ranking-choferes-${getDriverRatingRankingLabel()}.pdf`);
       toast.success("Ranking de choferes descargado en PDF");
@@ -834,7 +797,7 @@ function UserTable({
           {role === "driver" && (
             <Button
               variant="outline"
-              className="border-brand-blue/25 text-brand-blue hover:bg-brand-blue-light"
+              className="min-h-11 w-full border-brand-blue/25 text-brand-blue hover:bg-brand-blue-light sm:w-auto"
               onClick={openDriverRatingStats}
               disabled={driverRatingStatsLoading}
             >
@@ -849,22 +812,22 @@ function UserTable({
         onValueChange={(v) => setSubtab(v as "pending" | "active" | "suspendedRejected")}
       >
         {!isSupervisors && (
-          <TabsList className="h-auto flex-wrap bg-brand-blue-light/70">
+          <TabsList className="grid h-auto w-full grid-cols-2 gap-1 bg-brand-blue-light/70 p-1 sm:flex sm:w-fit sm:flex-wrap">
             <TabsTrigger
               value="pending"
-              className="text-brand-blue-dark data-[state=active]:bg-brand-blue data-[state=active]:text-white"
+              className="min-h-11 whitespace-normal px-2 py-2 text-center leading-tight text-brand-blue-dark data-[state=active]:bg-brand-blue data-[state=active]:text-white sm:px-3"
             >
               Pendientes ({rows.filter((r) => r.status === "pending").length})
             </TabsTrigger>
             <TabsTrigger
               value="active"
-              className="text-brand-blue-dark data-[state=active]:bg-brand-blue data-[state=active]:text-white"
+              className="min-h-11 whitespace-normal px-2 py-2 text-center leading-tight text-brand-blue-dark data-[state=active]:bg-brand-blue data-[state=active]:text-white sm:px-3"
             >
               Inscritos / Activos
             </TabsTrigger>
             <TabsTrigger
               value="suspendedRejected"
-              className="text-brand-blue-dark data-[state=active]:bg-brand-blue data-[state=active]:text-white"
+              className="col-span-2 min-h-11 whitespace-normal px-2 py-2 text-center leading-tight text-brand-blue-dark data-[state=active]:bg-brand-blue data-[state=active]:text-white sm:col-auto sm:px-3"
             >
               Suspendidos / Rechazados (
               {rows.filter((row) => row.status === "suspended" || row.status === "rejected").length}
@@ -876,49 +839,68 @@ function UserTable({
           {filtered.length === 0 && (
             <p className="text-sm text-muted-foreground p-4">Sin registros.</p>
           )}
-          <div className="divide-y overflow-x-auto">
-            {filtered.map((r) => (
-              <div key={r.id} className="py-3 flex items-center gap-3 min-w-0">
-                <div className="flex-1 min-w-0">
-                  <div className="font-medium truncate">
-                    {r.first_name} {r.paternal_surname}
+          <div className="min-w-0 divide-y">
+            {filtered.map((r) => {
+              const canViewRatings =
+                role === "driver" && (r.status === "active" || r.status === "suspended");
+              return (
+                <div
+                  key={r.id}
+                  className="flex min-w-0 flex-col gap-3 py-4 sm:flex-row sm:items-center"
+                >
+                  <div className="min-w-0 sm:flex-1">
+                    <div className="break-words font-medium">
+                      {r.first_name} {r.paternal_surname}
+                    </div>
+                    <div className="break-words text-xs text-muted-foreground">
+                      {isSupervisors ? (
+                        <>
+                          {r.email} · {r.phone || "Sin celular"}
+                        </>
+                      ) : (
+                        <>
+                          CI: {r.ci_number} · {r.phone}{" "}
+                          {r.driver_code && `· Código: ${r.driver_code}`}
+                        </>
+                      )}
+                    </div>
                   </div>
-                  <div className="text-xs text-muted-foreground truncate">
-                    {isSupervisors ? (
-                      <>
-                        {r.email} · {r.phone || "Sin celular"}
-                      </>
-                    ) : (
-                      <>
-                        CI: {r.ci_number} · {r.phone}{" "}
-                        {r.driver_code && `· Código: ${r.driver_code}`}
-                      </>
-                    )}
+                  <div className="flex min-w-0 flex-col gap-2 sm:ml-auto sm:flex-row sm:items-center sm:gap-3">
+                    <div className="flex min-h-11 items-center sm:min-h-0">
+                      <StatusBadge status={r.status} />
+                    </div>
+                    <div
+                      className={`grid w-full gap-2 sm:flex sm:w-auto sm:items-center ${
+                        canViewRatings ? "grid-cols-2" : "grid-cols-1"
+                      }`}
+                    >
+                      {canViewRatings && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="min-h-11 w-full min-w-0 whitespace-normal px-2 text-center leading-tight border-brand-blue/25 text-brand-blue hover:bg-brand-blue-light sm:w-auto sm:whitespace-nowrap"
+                          onClick={() => openIndividualDriverRatings(r)}
+                          disabled={individualRatingStatsLoading}
+                          aria-label={`Ver calificaciones de ${r.first_name ?? "chofer"}`}
+                        >
+                          <Star className="mr-1 h-4 w-4" /> Calificaciones
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className={`min-h-11 w-full min-w-0 border-brand-blue/25 px-3 text-center text-brand-blue hover:bg-brand-blue-light sm:w-auto ${
+                          canViewRatings ? "col-span-2 sm:col-auto" : ""
+                        }`}
+                        onClick={() => setSelected(r)}
+                      >
+                        {isSupervisors ? "Editar" : "Revisar"}
+                      </Button>
+                    </div>
                   </div>
                 </div>
-                <StatusBadge status={r.status} />
-                {role === "driver" && (r.status === "active" || r.status === "suspended") && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="border-brand-blue/25 text-brand-blue hover:bg-brand-blue-light"
-                    onClick={() => openIndividualDriverRatings(r)}
-                    disabled={individualRatingStatsLoading}
-                    aria-label={`Ver calificaciones de ${r.first_name ?? "chofer"}`}
-                  >
-                    <Star className="mr-1 h-4 w-4" /> Calificaciones
-                  </Button>
-                )}
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="border-brand-blue/25 text-brand-blue hover:bg-brand-blue-light"
-                  onClick={() => setSelected(r)}
-                >
-                  {isSupervisors ? "Editar" : "Revisar"}
-                </Button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </TabsContent>
       </Tabs>
@@ -1111,7 +1093,7 @@ function UserTable({
                         <tr className="border-b text-left text-xs uppercase text-muted-foreground">
                           <th className="py-2 pr-3">Puesto</th>
                           <th className="py-2 pr-3">Chofer</th>
-                          <th className="py-2 pr-3">Código</th>
+                            <th className="py-2 pr-3">Código</th>
                           <th className="py-2 pr-3">Línea</th>
                           <th className="py-2 pr-3">Promedio</th>
                           <th className="py-2">Calificaciones</th>
@@ -2208,10 +2190,25 @@ type TransactionProfile = {
 
 type ReportPeriod = "day" | "week" | "month" | "year";
 type ReportBreakdown = "none" | "passenger" | "category" | "driver";
+type TransactionSortKey = "created_at" | "passenger" | "driver" | "amount";
+type SortDirection = "asc" | "desc";
 type FareLine = { category: string; kind: string; tickets: number; amount: number };
-type PassengerStatusFilter = "active" | "suspended" | "all";
-type GraphEntity = "passenger" | "driver";
-type GraphStyle = "bar" | "pie";
+type GraphAnalysis =
+  | "passenger-category"
+  | "revenue-category"
+  | "transactions-date"
+  | "passenger-status"
+  | "ticket-composition"
+  | "transactions-driver";
+type GraphStyle = "bar" | "pie" | "line" | "stacked";
+type GraphDatum = {
+  key: string;
+  label: string;
+  value: number;
+  color: string;
+  activeCount?: number;
+  suspendedCount?: number;
+};
 
 type TransactionSummary = {
   periodKey: string;
@@ -2350,10 +2347,8 @@ async function addReportPdfHeader(pdf: jsPDF, title: string, metadata: string) {
 function TransactionsPanel() {
   const { nombre } = useTarifas();
   const [chartOpen, setChartOpen] = useState(false);
-  const [graphEntity, setGraphEntity] = useState<GraphEntity>("passenger");
-  const [graphStatusFilter, setGraphStatusFilter] = useState<PassengerStatusFilter>("active");
+  const [graphAnalysis, setGraphAnalysis] = useState<GraphAnalysis>("passenger-category");
   const [graphStyle, setGraphStyle] = useState<GraphStyle>("bar");
-  const [showDriverLines, setShowDriverLines] = useState(true);
   const [rows, setRows] = useState<TxRow[]>([]);
   const [profiles, setProfiles] = useState<Record<string, TransactionProfile>>({});
   const [dimensionProfiles, setDimensionProfiles] = useState<TransactionProfile[]>([]);
@@ -2366,6 +2361,10 @@ function TransactionsPanel() {
   const [dimensionSearch, setDimensionSearch] = useState("");
   const [selectedDimensionId, setSelectedDimensionId] = useState("");
   const [selectedCategories, setSelectedCategories] = useState<Category[]>(ALL_CATEGORIES);
+  const [pageSize, setPageSize] = useState(10);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [sortKey, setSortKey] = useState<TransactionSortKey>("created_at");
+  const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -2492,6 +2491,18 @@ function TransactionsPanel() {
     };
   }, []);
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [
+    startDate,
+    endDate,
+    breakdown,
+    dimensionScope,
+    selectedDimensionId,
+    selectedCategories,
+    pageSize,
+  ]);
+
   const dateError =
     startDate && endDate && startDate > endDate
       ? "La fecha de inicio no puede ser posterior a la fecha fin."
@@ -2515,6 +2526,46 @@ function TransactionsPanel() {
     }
     return true;
   });
+  const sortedRows = [...filteredRows].sort((first, second) => {
+    let comparison = 0;
+    if (sortKey === "created_at") {
+      comparison = Date.parse(first.created_at) - Date.parse(second.created_at);
+    } else if (sortKey === "amount") {
+      comparison = Number(first.amount) - Number(second.amount);
+    } else {
+      const firstId = sortKey === "passenger" ? first.passenger_id : first.driver_id;
+      const secondId = sortKey === "passenger" ? second.passenger_id : second.driver_id;
+      comparison = getDimensionName(firstId, "—").localeCompare(
+        getDimensionName(secondId, "—"),
+        "es-BO",
+      );
+    }
+    return comparison === 0
+      ? first.id.localeCompare(second.id)
+      : sortDirection === "asc"
+        ? comparison
+        : -comparison;
+  });
+  const pageCount = Math.max(1, Math.ceil(filteredRows.length / pageSize));
+  const visiblePage = Math.min(currentPage, pageCount);
+  const firstPageNumber = Math.max(1, Math.min(visiblePage - 2, pageCount - 4));
+  const pageNumbers = Array.from(
+    { length: Math.min(pageCount, 5) },
+    (_, index) => firstPageNumber + index,
+  );
+  const firstVisibleRow = filteredRows.length === 0 ? 0 : (visiblePage - 1) * pageSize + 1;
+  const lastVisibleRow = Math.min(visiblePage * pageSize, filteredRows.length);
+  const visibleRows = sortedRows.slice(Math.max(firstVisibleRow - 1, 0), lastVisibleRow);
+
+  function changeSort(key: TransactionSortKey) {
+    if (sortKey === key) {
+      setSortDirection((direction) => (direction === "asc" ? "desc" : "asc"));
+    } else {
+      setSortKey(key);
+      setSortDirection(key === "created_at" ? "desc" : "asc");
+    }
+    setCurrentPage(1);
+  }
 
   function getPeriod(value: string) {
     const date = new Date(value);
@@ -2665,43 +2716,171 @@ function TransactionsPanel() {
 
   async function exportExcel() {
     try {
-      const XLSX = await import("xlsx-js-style");
-      const sheet = XLSX.utils.json_to_sheet(
-        filteredRows.map((t) => ({
-          Fecha: new Date(t.created_at).toLocaleString(),
-          "Código validación": t.verification_code,
-          Pasajero: getDimensionName(t.passenger_id, t.passenger_id),
-          "Tipo de pasajero": profiles[t.passenger_id]?.category
-            ? nombre(profiles[t.passenger_id].category)
+      const { default: ExcelJS } = await import("exceljs");
+      const workbook = new ExcelJS.Workbook();
+      const logo = await loadReportLogoDataUrl();
+      const logoId = workbook.addImage({ base64: logo, extension: "png" });
+      const filterDetails = [
+        `Periodo: ${startDate || "Sin fecha de inicio"} - ${endDate || "Sin fecha fin"}`,
+        ...(breakdown === "category"
+          ? [`Categorías seleccionadas: ${selectedCategories.map(nombre).join(", ") || "Ninguna"}`]
+          : breakdown === "passenger" || breakdown === "driver"
+            ? [
+                `${breakdownLabel}: ${
+                  dimensionScope === "specific"
+                    ? selectedDimension
+                      ? profileName(selectedDimension, selectedDimension.id)
+                      : selectedDimensionId
+                    : "Todos"
+                }`,
+              ]
+            : []),
+      ].join(" · ");
+
+      const addBrandedWorksheet = (
+        name: string,
+        title: string,
+        headers: string[],
+        data: (string | number)[][],
+        columnWidths: number[],
+      ) => {
+        const worksheet = workbook.addWorksheet(name);
+        const headerRowNumber = 7;
+        worksheet.columns = headers.map((_, index) => ({
+          key: `column${index + 1}`,
+          width: columnWidths[index],
+        }));
+        worksheet.mergeCells(1, 1, 3, 2);
+        worksheet.mergeCells(1, 3, 2, headers.length);
+        worksheet.mergeCells(4, 1, 4, headers.length);
+        worksheet.mergeCells(5, 1, 5, headers.length);
+        worksheet.addImage(logoId, {
+          tl: { col: 0.12, row: 0.12 },
+          ext: { width: 58, height: 58 },
+        });
+        worksheet.getRow(1).height = 28;
+        worksheet.getRow(2).height = 28;
+        worksheet.getRow(3).height = 10;
+        worksheet.getRow(4).height = 25;
+        worksheet.getRow(5).height = 30;
+        worksheet.getRow(6).height = 8;
+
+        const brandCell = worksheet.getCell(1, 3);
+        brandCell.value = "QR Pago Justo";
+        brandCell.font = { name: "Arial", size: 20, bold: true, color: { argb: "FF0758A5" } };
+        brandCell.alignment = { vertical: "middle" };
+
+        const titleCell = worksheet.getCell(4, 1);
+        titleCell.value = title;
+        titleCell.font = { name: "Arial", size: 15, bold: true, color: { argb: "FF111827" } };
+        titleCell.alignment = { vertical: "middle" };
+
+        const filtersCell = worksheet.getCell(5, 1);
+        filtersCell.value = filterDetails;
+        filtersCell.font = { name: "Arial", size: 10, color: { argb: "FF475569" } };
+        filtersCell.alignment = { vertical: "middle", wrapText: true };
+
+        const border = {
+          top: { style: "thin" as const, color: { argb: "FFCBD5E1" } },
+          bottom: { style: "thin" as const, color: { argb: "FFCBD5E1" } },
+          left: { style: "thin" as const, color: { argb: "FFCBD5E1" } },
+          right: { style: "thin" as const, color: { argb: "FFCBD5E1" } },
+        };
+        const headerRow = worksheet.getRow(headerRowNumber);
+        headers.forEach((header, index) => {
+          const cell = headerRow.getCell(index + 1);
+          cell.value = header;
+          cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF0758A5" } };
+          cell.font = { name: "Arial", size: 10, bold: true, color: { argb: "FFFFFFFF" } };
+          cell.alignment = { vertical: "middle", horizontal: "center", wrapText: true };
+          cell.border = border;
+        });
+        headerRow.height = 32;
+
+        for (const values of data) {
+          const row = worksheet.addRow(values);
+          row.height = 24;
+          row.eachCell({ includeEmpty: true }, (cell) => {
+            cell.font = { name: "Arial", size: 10, color: { argb: "FF111827" } };
+            cell.alignment = { vertical: "middle", wrapText: true };
+            cell.border = border;
+          });
+        }
+
+        worksheet.autoFilter = {
+          from: { row: headerRowNumber, column: 1 },
+          to: { row: Math.max(headerRowNumber, worksheet.rowCount), column: headers.length },
+        };
+        worksheet.views = [{ state: "frozen", ySplit: headerRowNumber, showGridLines: false }];
+        worksheet.pageSetup = { orientation: "landscape", fitToPage: true, fitToWidth: 1 };
+      };
+
+      addBrandedWorksheet(
+        "Transacciones",
+        "Historial de transacciones",
+        [
+          "Fecha",
+          "Código validación",
+          "Pasajero",
+          "Tipo de pasajero",
+          "Chofer",
+          "Tarifas acompañantes extra",
+          "Pasajes",
+          "Monto (Bs)",
+          "Latitud",
+          "Longitud",
+          "Mapa",
+        ],
+        filteredRows.map((transaction) => [
+          new Date(transaction.created_at).toLocaleString(),
+          transaction.verification_code,
+          getDimensionName(transaction.passenger_id, transaction.passenger_id),
+          profiles[transaction.passenger_id]?.category
+            ? nombre(profiles[transaction.passenger_id].category)
             : "Sin tipo registrado",
-          Chofer: getDimensionName(t.driver_id, t.driver_id),
-          "Tarifas acompañantes extra": getCompanionFareTypes(t),
-          Pasajes: t.tickets,
-          "Monto (Bs)": Number(t.amount),
-          Latitud: t.latitude ?? "",
-          Longitud: t.longitude ?? "",
-          Mapa:
-            t.latitude != null && t.longitude != null
-              ? `https://www.google.com/maps?q=${t.latitude},${t.longitude}`
-              : "",
-        })),
+          getDimensionName(transaction.driver_id, transaction.driver_id),
+          getCompanionFareTypes(transaction),
+          Number(transaction.tickets),
+          Number(transaction.amount),
+          transaction.latitude ?? "",
+          transaction.longitude ?? "",
+          transaction.latitude != null && transaction.longitude != null
+            ? `https://www.google.com/maps?q=${transaction.latitude},${transaction.longitude}`
+            : "",
+        ]),
+        [22, 18, 28, 22, 28, 42, 12, 14, 14, 14, 45],
       );
-      styleReportWorksheet(XLSX, sheet);
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, sheet, "Transacciones");
-      const summarySheet = XLSX.utils.json_to_sheet(
-        summaryRows.map((summary) => ({
-          Periodo: summary.period,
-          [breakdownLabel]: summary.dimension,
-          Transacciones: summary.transactions,
-          Pagos: summary.payments,
-          "Pagos acompañantes": summary.companionPayments,
-          "Monto (Bs)": Number(summary.amount.toFixed(2)),
-        })),
+
+      addBrandedWorksheet(
+        "Resumen",
+        breakdown === "none"
+          ? "Desglose general"
+          : `Desglose por ${breakdownLabel.toLocaleLowerCase("es")}`,
+        ["Periodo", breakdownLabel, "Transacciones", "Pagos", "Pagos acompañantes", "Monto (Bs)"],
+        summaryRows.map((summary) => [
+          summary.period,
+          summary.dimension,
+          summary.transactions,
+          summary.payments,
+          summary.companionPayments,
+          Number(summary.amount.toFixed(2)),
+        ]),
+        [30, 34, 18, 14, 22, 16],
       );
-      styleReportWorksheet(XLSX, summarySheet);
-      XLSX.utils.book_append_sheet(wb, summarySheet, "Resumen");
-      XLSX.writeFile(wb, `transacciones-${startDate || "inicio"}-${endDate || "actualidad"}.xlsx`);
+
+      workbook.creator = "QR Pago Justo";
+      const output = await workbook.xlsx.writeBuffer();
+      const file = new Blob([output], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
+      const downloadUrl = URL.createObjectURL(file);
+      const link = document.createElement("a");
+      link.href = downloadUrl;
+      link.download = `transacciones-${startDate || "inicio"}-${endDate || "actualidad"}.xlsx`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 0);
       toast.success("Reporte exportado");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "No se pudo exportar el reporte");
@@ -2777,11 +2956,17 @@ function TransactionsPanel() {
           getValue: (summary: TransactionSummary) => summary.amount.toFixed(2),
         },
       ];
-      const y = await addReportPdfHeader(
+      let y = await addReportPdfHeader(
         pdf,
         title,
-        `Periodo: ${startDate || "Sin fecha de inicio"} - ${endDate || "Sin fecha fin"} · Vista ${periodLabel.toLowerCase()}`,
+        `Periodo: ${startDate || "Sin fecha de inicio"} - ${endDate || "Sin fecha fin"}`,
       );
+      pdf.setFont("helvetica", "bold");
+      pdf.setFontSize(12);
+      pdf.setTextColor(17, 24, 39);
+      pdf.text("Resumen de transacciones", 14, y);
+      y += 7;
+
       drawBorderedPdfTable(
         pdf,
         columns.map(({ title: columnTitle, width }) => ({ title: columnTitle, width })),
@@ -2864,115 +3049,174 @@ function TransactionsPanel() {
   );
   const dimensionLabel =
     breakdown === "passenger" ? "Pasajero" : breakdown === "driver" ? "Chofer" : "Todos";
-  const graphStatusLabels: Record<PassengerStatusFilter, string> = {
-    active: "Activos",
-    suspended: "Suspendidos",
-    all: "Activos y suspendidos",
+  const categoryColors: Record<Category, string> = {
+    general: "#2563eb",
+    primaria: "#16a34a",
+    secundaria: "#f97316",
+    universitario: "#9333ea",
+    adulto_mayor: "#0891b2",
+    discapacidad: "#db2777",
   };
-  const chartColors = [
-    "#2563eb",
-    "#16a34a",
-    "#f97316",
-    "#9333ea",
-    "#0891b2",
-    "#db2777",
-    "#ca8a04",
-    "#0f766e",
-    "#c026d3",
-    "#4f46e5",
-  ];
-  const colorForStatus = (color: string, status: "active" | "suspended") => {
-    if (status === "active") return color;
-    const channels = [1, 3, 5].map((start) => parseInt(color.slice(start, start + 2), 16));
-    return `#${channels
-      .map((channel) =>
-        Math.round(channel * 0.65)
-          .toString(16)
-          .padStart(2, "0"),
-      )
-      .join("")}`;
+  const graphStyles: Record<GraphAnalysis, { value: GraphStyle; label: string }[]> = {
+    "passenger-category": [
+      { value: "bar", label: "Barras" },
+      { value: "pie", label: "Circular" },
+    ],
+    "revenue-category": [
+      { value: "bar", label: "Barras" },
+      { value: "pie", label: "Circular" },
+    ],
+    "transactions-date": [
+      { value: "line", label: "Líneas" },
+      { value: "bar", label: "Barras" },
+    ],
+    "passenger-status": [{ value: "stacked", label: "Barras apiladas" }],
+    "ticket-composition": [
+      { value: "bar", label: "Barras" },
+      { value: "pie", label: "Circular" },
+    ],
+    "transactions-driver": [
+      { value: "bar", label: "Barras" },
+      { value: "pie", label: "Circular" },
+    ],
   };
+  const effectiveGraphStyle = graphStyles[graphAnalysis].some(
+    (option) => option.value === graphStyle,
+  )
+    ? graphStyle
+    : graphStyles[graphAnalysis][0].value;
+  const graphCategorySelected = (category: string) =>
+    breakdown !== "category" || selectedCategories.includes(category as Category);
   const graphData = (() => {
-    const groups = new Map<
-      string,
-      { label: string; activeCount: number; suspendedCount: number }
-    >();
-    for (const profile of dimensionProfiles) {
-      if (profile.role !== graphEntity) continue;
-      if (graphStatusFilter !== "all" && profile.status !== graphStatusFilter) continue;
-      if (profile.status !== "active" && profile.status !== "suspended") continue;
-
-      let key: string;
-      let label: string;
-      if (graphEntity === "passenger") {
-        key = profile.category ?? "sin_categoria";
-        label = profile.category ? nombre(profile.category) : "Sin categoría";
-      } else if (showDriverLines) {
-        label = profile.transport_line?.trim() || "Sin línea registrada";
-        key = label.toLocaleLowerCase("es");
-      } else {
-        label = "Choferes";
-        key = "choferes";
-      }
-
-      const current = groups.get(key) ?? { label, activeCount: 0, suspendedCount: 0 };
-      if (profile.status === "active") current.activeCount += 1;
-      else current.suspendedCount += 1;
+    const groups = new Map<string, GraphDatum>();
+    const addValue = (
+      key: string,
+      label: string,
+      value: number,
+      color: string,
+      extra: Pick<GraphDatum, "activeCount" | "suspendedCount"> = {},
+    ) => {
+      const current = groups.get(key) ?? { key, label, value: 0, color, ...extra };
+      current.value += value;
       groups.set(key, current);
+      return current;
+    };
+
+    if (graphAnalysis === "passenger-category") {
+      for (const transaction of filteredRows) {
+        for (const line of getFareLines(transaction)) {
+          if (!graphCategorySelected(line.category)) continue;
+          addValue(
+            line.category,
+            nombre(line.category),
+            line.tickets,
+            categoryColors[line.category as Category] ?? "#64748b",
+          );
+        }
+      }
+    } else if (graphAnalysis === "revenue-category") {
+      for (const transaction of filteredRows) {
+        for (const line of getFareLines(transaction)) {
+          if (!graphCategorySelected(line.category)) continue;
+          addValue(
+            line.category,
+            nombre(line.category),
+            line.amount,
+            categoryColors[line.category as Category] ?? "#64748b",
+          );
+        }
+      }
+    } else if (graphAnalysis === "transactions-date") {
+      for (const transaction of filteredRows) {
+        const bucket = getPeriod(transaction.created_at);
+        addValue(bucket.key, bucket.label, 1, "#2563eb");
+      }
+    } else if (graphAnalysis === "passenger-status") {
+      const seenPassengers = new Set<string>();
+      for (const transaction of filteredRows) {
+        if (seenPassengers.has(transaction.passenger_id)) continue;
+        seenPassengers.add(transaction.passenger_id);
+        const profile = profiles[transaction.passenger_id];
+        if (profile?.status !== "active" && profile?.status !== "suspended") continue;
+        const category = profile.category ?? transaction.category;
+        if (!graphCategorySelected(category)) continue;
+        const key = category || "sin_categoria";
+        const current = addValue(
+          key,
+          category ? nombre(category) : "Sin categoría",
+          0,
+          categoryColors[category as Category] ?? "#64748b",
+          { activeCount: 0, suspendedCount: 0 },
+        );
+        if (profile.status === "active") current.activeCount = (current.activeCount ?? 0) + 1;
+        else current.suspendedCount = (current.suspendedCount ?? 0) + 1;
+        current.value = (current.activeCount ?? 0) + (current.suspendedCount ?? 0);
+      }
+    } else if (graphAnalysis === "ticket-composition") {
+      let principals = 0;
+      let companions = 0;
+      for (const transaction of filteredRows) {
+        const fareLines = getFareLines(transaction);
+        const hasBreakdown =
+          Array.isArray(transaction.fare_breakdown) && transaction.fare_breakdown.length > 0;
+        if (hasBreakdown) {
+          principals += fareLines
+            .filter((line) => line.kind === "titular")
+            .reduce((sum, line) => sum + line.tickets, 0);
+          companions += fareLines
+            .filter((line) => line.kind === "acompanante")
+            .reduce((sum, line) => sum + line.tickets, 0);
+        } else {
+          principals += 1;
+          companions += Math.max(0, Number(transaction.tickets) - 1);
+        }
+      }
+      addValue("titular", "Pasajeros principales", principals, "#2563eb");
+      addValue("acompanante", "Acompañantes", companions, "#16a34a");
+    } else {
+      for (const transaction of filteredRows) {
+        const key = transaction.driver_id;
+        addValue(key, getDimensionName(key, key), 1, "#2563eb");
+      }
     }
-    return Array.from(groups, ([key, group], index) => ({
-      key,
-      label: group.label,
-      activeCount: group.activeCount,
-      suspendedCount: group.suspendedCount,
-      count: group.activeCount + group.suspendedCount,
-      color: chartColors[index % chartColors.length],
-    })).sort(
+
+    const values = Array.from(groups.values());
+    if (graphAnalysis === "transactions-date") {
+      return values.sort((first, second) => first.key.localeCompare(second.key));
+    }
+    if (graphAnalysis === "passenger-category" || graphAnalysis === "revenue-category") {
+      return values.sort(
+        (first, second) =>
+          ALL_CATEGORIES.indexOf(first.key as Category) -
+            ALL_CATEGORIES.indexOf(second.key as Category) ||
+          first.label.localeCompare(second.label, "es"),
+      );
+    }
+    return values.sort(
       (first, second) =>
-        second.count - first.count || first.label.localeCompare(second.label, "es"),
+        second.value - first.value || first.label.localeCompare(second.label, "es"),
     );
   })();
-  const graphTotal = graphData.reduce((total, entry) => total + entry.count, 0);
-  const graphActiveTotal = graphData.reduce((total, entry) => total + entry.activeCount, 0);
-  const graphSuspendedTotal = graphData.reduce((total, entry) => total + entry.suspendedCount, 0);
-  const graphPieData =
-    graphStatusFilter === "all"
-      ? graphData.flatMap((entry) =>
-          [
-            {
-              key: `${entry.key}-active`,
-              label: `${entry.label} · Activos`,
-              count: entry.activeCount,
-              color: colorForStatus(entry.color, "active"),
-            },
-            {
-              key: `${entry.key}-suspended`,
-              label: `${entry.label} · Suspendidos`,
-              count: entry.suspendedCount,
-              color: colorForStatus(entry.color, "suspended"),
-            },
-          ].filter((segment) => segment.count > 0),
-        )
-      : graphData.map((entry) => ({ ...entry, count: entry.count }));
-  const maxGraphCount = Math.max(
+  const graphTotal = graphData.reduce((sum, entry) => sum + entry.value, 0);
+  const maxGraphValue = graphData.reduce(
+    (maximum, entry) => Math.max(maximum, entry.value),
     1,
-    ...graphData.flatMap((entry) =>
-      graphStatusFilter === "all" ? [entry.activeCount, entry.suspendedCount] : [entry.count],
-    ),
   );
-  const graphSvgWidth = graphStyle === "pie" ? 760 : Math.max(720, graphData.length * 120 + 40);
+  const graphSvgWidth = 900;
   const graphSvgHeight =
-    graphStyle === "pie"
-      ? Math.max(360, 70 + graphPieData.length * 26)
-      : graphStatusFilter === "all"
+    effectiveGraphStyle === "pie"
+      ? Math.max(340, 75 + graphData.length * 28)
+      : graphAnalysis === "transactions-date"
         ? 390
-        : 360;
-  const chartTitle =
-    graphEntity === "passenger"
-      ? "Pasajeros por categoría"
-      : showDriverLines
-        ? "Choferes por línea"
-        : "Choferes registrados";
+        : Math.max(300, 90 + graphData.length * 40);
+  const chartTitle = {
+    "passenger-category": "Pasajeros por categoría",
+    "revenue-category": "Recaudación por categoría",
+    "transactions-date": "Transacciones por fecha",
+    "passenger-status": "Pasajeros activos y suspendidos por categoría",
+    "ticket-composition": "Composición de pasajes",
+    "transactions-driver": "Transacciones por chofer",
+  }[graphAnalysis];
 
   function renderSummaryTable(
     title: string,
@@ -2981,7 +3225,7 @@ function TransactionsPanel() {
     fileTag: string,
   ) {
     return (
-      <section className="mb-5">
+      <section className="mb-5 hidden">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-semibold">{title}</h3>
           <div className="flex gap-2">
@@ -3041,7 +3285,7 @@ function TransactionsPanel() {
   }
 
   async function downloadGraph() {
-    const svg = document.getElementById("admin-users-chart");
+    const svg = document.getElementById("admin-transactions-chart");
     if (!(svg instanceof SVGSVGElement)) {
       toast.error("No se encontró la gráfica para descargar");
       return;
@@ -3075,7 +3319,7 @@ function TransactionsPanel() {
       const downloadUrl = URL.createObjectURL(png);
       const link = document.createElement("a");
       link.href = downloadUrl;
-      link.download = `grafica-${graphEntity}-${graphStyle}.png`;
+      link.download = `grafica-${graphAnalysis}-${effectiveGraphStyle}.png`;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -3094,11 +3338,8 @@ function TransactionsPanel() {
       const pageWidth = pdf.internal.pageSize.getWidth();
       const pageHeight = pdf.internal.pageSize.getHeight();
       const margins = 14;
-      let y = await addReportPdfHeader(
-        pdf,
-        "Reporte de transacciones",
-        `Periodo: ${startDate || "Sin fecha de inicio"} - ${endDate || "Sin fecha fin"} · Vista ${periodLabel.toLowerCase()}`,
-      );
+      const periodMetadata = `Periodo: ${startDate || "Sin fecha de inicio"} - ${endDate || "Sin fecha fin"}`;
+      let y = await addReportPdfHeader(pdf, "Reporte de transacciones", periodMetadata);
       const addPage = () => {
         pdf.addPage();
         y = 16;
@@ -3111,46 +3352,33 @@ function TransactionsPanel() {
         y += lines.length * 5;
       };
 
-      pdf.setFont("helvetica", "normal");
-      writeText(
-        `${dimensionLabel}: ${selectedDimension ? profileName(selectedDimension, selectedDimension.id) : "General"} · Desglose: ${breakdownLabel}`,
-      );
-      writeText(
-        `Transacciones: ${filteredRows.length} · Pagos: ${totalTickets} · Pagos acompañantes: ${totalCompanionPayments} · Total: Bs ${total.toFixed(2)}`,
-      );
-      y += 4;
+      const selectedPerson =
+        dimensionScope === "specific"
+          ? selectedDimension
+            ? profileName(selectedDimension, selectedDimension.id)
+            : selectedDimensionId
+          : "Todos";
+      const filterDetails =
+        breakdown === "category"
+          ? `Categorías seleccionadas: ${selectedCategories.map(nombre).join(", ") || "Ninguna"}`
+          : breakdown === "passenger" || breakdown === "driver"
+            ? `${breakdownLabel}: ${selectedPerson}`
+            : "";
+      if (filterDetails) {
+        pdf.setFont("helvetica", "normal");
+        pdf.setFontSize(8);
+        pdf.setTextColor(17, 24, 39);
+        const filterX = margins + pdf.getTextWidth(periodMetadata) + 6;
+        const inlineLines = pdf.splitTextToSize(filterDetails, pageWidth - filterX - margins);
+        if (inlineLines.length === 1) {
+          pdf.text(filterDetails, filterX, 35);
+        } else {
+          const wrappedLines = pdf.splitTextToSize(filterDetails, pageWidth - margins * 2);
+          pdf.text(wrappedLines, margins, y);
+          y += wrappedLines.length * 5;
+        }
+      }
 
-      pdf.setFont("helvetica", "bold");
-      writeText("Resumen", margins, 12);
-      y += 2;
-      y = drawBorderedPdfTable(
-        pdf,
-        [
-          { title: "Periodo", width: 2 },
-          { title: breakdownLabel, width: 1.8 },
-          { title: "Transacciones", width: 1 },
-          { title: "Pagos", width: 0.8 },
-          { title: "Pagos acompañantes", width: 1.3 },
-          { title: "Monto (Bs)", width: 1 },
-        ],
-        summaryRows.map((summary) => [
-          summary.period,
-          summary.dimension,
-          String(summary.transactions),
-          String(summary.payments),
-          String(summary.companionPayments),
-          summary.amount.toFixed(2),
-        ]),
-        {
-          x: margins,
-          y,
-          width: pageWidth - margins * 2,
-          pageHeight,
-          bottomMargin: margins,
-        },
-      );
-
-      y += 6;
       pdf.setFont("helvetica", "bold");
       writeText("Detalle de transacciones", margins, 12);
       y += 2;
@@ -3244,7 +3472,7 @@ function TransactionsPanel() {
             onChange={(event) => setEndDate(event.target.value)}
           />
         </label>
-        <label className="text-sm space-y-1">
+        <label className="hidden text-sm space-y-1">
           <span className="font-medium">Visualizar por periodo</span>
           <Select value={period} onValueChange={(value) => setPeriod(value as ReportPeriod)}>
             <SelectTrigger>
@@ -3297,7 +3525,7 @@ function TransactionsPanel() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="all">General</SelectItem>
+                  <SelectItem value="all">Todos</SelectItem>
                   <SelectItem value="specific">Persona específica</SelectItem>
                 </SelectContent>
               </Select>
@@ -3392,59 +3620,193 @@ function TransactionsPanel() {
           true,
           `Resumen ${breakdownLabel}`,
         )}
-      <div className="overflow-x-auto">
-        <h3 className="font-semibold mb-2">Detalle de transacciones</h3>
-        <table className="w-full text-sm min-w-[800px]">
-          <thead>
-            <tr className="text-left text-xs uppercase text-muted-foreground border-b">
-              <th className="py-2 pr-3">Fecha</th>
+      <div>
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
+          <h3 className="font-semibold">Detalle de transacciones</h3>
+          <label className="flex items-center gap-2 text-sm text-muted-foreground">
+            <span>Filas por página</span>
+            <Select
+              value={String(pageSize)}
+              onValueChange={(value) => {
+                setPageSize(Number(value));
+                setCurrentPage(1);
+              }}
+            >
+              <SelectTrigger className="h-8 w-20">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="10">10</SelectItem>
+                <SelectItem value="25">25</SelectItem>
+                <SelectItem value="50">50</SelectItem>
+              </SelectContent>
+            </Select>
+          </label>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[800px] text-sm">
+            <thead>
+              <tr className="border-b text-left text-xs uppercase text-muted-foreground">
+                <th
+                  className="py-2 pr-3"
+                  aria-sort={
+                    sortKey === "created_at"
+                      ? sortDirection === "asc"
+                        ? "ascending"
+                        : "descending"
+                      : "none"
+                  }
+                >
+                  <button
+                    type="button"
+                    className="cursor-pointer hover:text-foreground"
+                    onClick={() => changeSort("created_at")}
+                  >
+                    Fecha{sortKey === "created_at" ? (sortDirection === "asc" ? " ↑" : " ↓") : ""}
+                  </button>
+                </th>
               <th className="py-2 pr-3">Código</th>
-              <th className="py-2 pr-3">Pasajero</th>
-              <th className="py-2 pr-3">Tipo de pasajero</th>
-              <th className="py-2 pr-3">Chofer</th>
-              <th className="py-2 pr-3">Tarifas acompañantes extra</th>
-              <th className="py-2 pr-3">Pasajes</th>
-              <th className="py-2 pr-3">Monto</th>
-              <th className="py-2 pr-3">Ubicación</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y">
-            {filteredRows.map((t) => (
-              <tr key={t.id}>
-                <td className="py-2 pr-3 whitespace-nowrap">
-                  {new Date(t.created_at).toLocaleString()}
-                </td>
-                <td className="py-2 pr-3 font-mono">{t.verification_code}</td>
-                <td className="py-2 pr-3">{getDimensionName(t.passenger_id, "—")}</td>
-                <td className="py-2 pr-3">
-                  {profiles[t.passenger_id]?.category
-                    ? nombre(profiles[t.passenger_id].category)
-                    : "—"}
-                </td>
-                <td className="py-2 pr-3">{getDimensionName(t.driver_id, "—")}</td>
-                <td className="py-2 pr-3">{getCompanionFareTypes(t)}</td>
-                <td className="py-2 pr-3">{t.tickets}</td>
-                <td className="py-2 pr-3">Bs {Number(t.amount).toFixed(2)}</td>
-                <td className="py-2 pr-3">
-                  {t.latitude != null && t.longitude != null ? (
-                    <a
-                      className="inline-flex items-center gap-1 text-brand-blue underline"
-                      href={`https://www.google.com/maps?q=${t.latitude},${t.longitude}`}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      <MapPin className="w-3 h-3" /> Ver mapa
-                    </a>
-                  ) : (
-                    <span className="text-muted-foreground">Sin GPS</span>
-                  )}
-                </td>
+                <th
+                  className="py-2 pr-3"
+                  aria-sort={
+                    sortKey === "passenger"
+                      ? sortDirection === "asc"
+                        ? "ascending"
+                        : "descending"
+                      : "none"
+                  }
+                >
+                  <button
+                    type="button"
+                    className="cursor-pointer hover:text-foreground"
+                    onClick={() => changeSort("passenger")}
+                  >
+                    Pasajero{sortKey === "passenger" ? (sortDirection === "asc" ? " ↑" : " ↓") : ""}
+                  </button>
+                </th>
+                <th className="py-2 pr-3">Tipo de pasajero</th>
+                <th
+                  className="py-2 pr-3"
+                  aria-sort={
+                    sortKey === "driver"
+                      ? sortDirection === "asc"
+                        ? "ascending"
+                        : "descending"
+                      : "none"
+                  }
+                >
+                  <button
+                    type="button"
+                    className="cursor-pointer hover:text-foreground"
+                    onClick={() => changeSort("driver")}
+                  >
+                    Chofer{sortKey === "driver" ? (sortDirection === "asc" ? " ↑" : " ↓") : ""}
+                  </button>
+                </th>
+                <th className="py-2 pr-3">Tarifas acompañantes extra</th>
+                <th className="py-2 pr-3">Pasajes</th>
+                <th
+                  className="py-2 pr-3"
+                  aria-sort={
+                    sortKey === "amount"
+                      ? sortDirection === "asc"
+                        ? "ascending"
+                        : "descending"
+                      : "none"
+                  }
+                >
+                  <button
+                    type="button"
+                    className="cursor-pointer hover:text-foreground"
+                    onClick={() => changeSort("amount")}
+                  >
+                    Monto{sortKey === "amount" ? (sortDirection === "asc" ? " ↑" : " ↓") : ""}
+                  </button>
+                </th>
+                <th className="py-2 pr-3">Ubicación</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody className="divide-y">
+              {visibleRows.map((t) => (
+                <tr key={t.id} className="transition-colors hover:bg-muted/50">
+                  <td className="py-2 pr-3 whitespace-nowrap">
+                    {new Date(t.created_at).toLocaleString()}
+                  </td>
+                  <td className="py-2 pr-3 font-mono">{t.verification_code}</td>
+                  <td className="py-2 pr-3">{getDimensionName(t.passenger_id, "—")}</td>
+                  <td className="py-2 pr-3">
+                    {profiles[t.passenger_id]?.category
+                      ? nombre(profiles[t.passenger_id].category)
+                      : "—"}
+                  </td>
+                  <td className="py-2 pr-3">{getDimensionName(t.driver_id, "—")}</td>
+                  <td className="py-2 pr-3">{getCompanionFareTypes(t)}</td>
+                  <td className="py-2 pr-3">{t.tickets}</td>
+                  <td className="py-2 pr-3">Bs {Number(t.amount).toFixed(2)}</td>
+                  <td className="py-2 pr-3">
+                    {t.latitude != null && t.longitude != null ? (
+                      <a
+                        className="inline-flex items-center gap-1 text-brand-blue underline"
+                        href={`https://www.google.com/maps?q=${t.latitude},${t.longitude}`}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        <MapPin className="w-3 h-3" /> Ver mapa
+                      </a>
+                    ) : (
+                      <span className="text-muted-foreground">Sin GPS</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
         {!loading && filteredRows.length === 0 && (
           <p className="text-sm text-muted-foreground p-4">Sin transacciones registradas.</p>
+        )}
+        {filteredRows.length > 0 && (
+          <div className="flex flex-col gap-3 border-t py-3 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-sm text-muted-foreground">
+              Mostrando {firstVisibleRow}–{lastVisibleRow} de {filteredRows.length} transacciones
+            </p>
+            <nav
+              className="flex flex-wrap items-center gap-1"
+              aria-label="Paginación de transacciones"
+            >
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={visiblePage === 1}
+                onClick={() => setCurrentPage((page) => Math.max(1, page - 1))}
+              >
+                Anterior
+              </Button>
+              {pageNumbers.map((page) => (
+                <Button
+                  key={page}
+                  type="button"
+                  size="sm"
+                  variant={page === visiblePage ? "default" : "outline"}
+                  aria-current={page === visiblePage ? "page" : undefined}
+                  aria-label={`Página ${page}`}
+                  onClick={() => setCurrentPage(page)}
+                >
+                  {page}
+                </Button>
+              ))}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={visiblePage === pageCount}
+                onClick={() => setCurrentPage((page) => Math.min(pageCount, page + 1))}
+              >
+                Siguiente
+              </Button>
+            </nav>
+          </div>
         )}
       </div>
       <Dialog open={chartOpen} onOpenChange={setChartOpen}>
@@ -3454,229 +3816,157 @@ function TransactionsPanel() {
           </DialogHeader>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <label className="space-y-1 text-sm">
-              <span className="font-medium">Mostrar</span>
+              <span className="font-medium">Análisis</span>
               <Select
-                value={graphEntity}
-                onValueChange={(value) => setGraphEntity(value as GraphEntity)}
+                value={graphAnalysis}
+                onValueChange={(value) => {
+                  const analysis = value as GraphAnalysis;
+                  setGraphAnalysis(analysis);
+                  setGraphStyle(graphStyles[analysis][0].value);
+                }}
               >
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="passenger">Pasajeros</SelectItem>
-                  <SelectItem value="driver">Choferes</SelectItem>
+                  <SelectItem value="passenger-category">Pasajeros por categoría</SelectItem>
+                  <SelectItem value="revenue-category">Recaudación por categoría</SelectItem>
+                  <SelectItem value="transactions-date">Transacciones por fecha</SelectItem>
+                  <SelectItem value="passenger-status">Pasajeros activos y suspendidos</SelectItem>
+                  <SelectItem value="ticket-composition">Pasajeros y acompañantes</SelectItem>
+                  <SelectItem value="transactions-driver">Transacciones por chofer</SelectItem>
                 </SelectContent>
               </Select>
             </label>
-            <label className="space-y-1 text-sm">
-              <span className="font-medium">
-                Estado de {graphEntity === "passenger" ? "pasajeros" : "choferes"}
-              </span>
-              <Select
-                value={graphStatusFilter}
-                onValueChange={(value) => setGraphStatusFilter(value as PassengerStatusFilter)}
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="active">Activos</SelectItem>
-                  <SelectItem value="suspended">Suspendidos</SelectItem>
-                  <SelectItem value="all">Activos y suspendidos</SelectItem>
-                </SelectContent>
-              </Select>
-            </label>
-            <label className="space-y-1 text-sm">
-              <span className="font-medium">Tipo de gráfica</span>
-              <Select
-                value={graphStyle}
-                onValueChange={(value) => setGraphStyle(value as GraphStyle)}
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="bar">Barras</SelectItem>
-                  <SelectItem value="pie">Torta</SelectItem>
-                </SelectContent>
-              </Select>
-            </label>
-            {graphEntity === "driver" && (
-              <label className="flex items-center gap-2 text-sm">
-                <Checkbox
-                  checked={showDriverLines}
-                  onCheckedChange={(checked) => setShowDriverLines(checked === true)}
-                />
-                <span className="font-medium">Mostrar líneas de transporte</span>
+            {graphStyles[graphAnalysis].length > 1 && (
+              <label className="space-y-1 text-sm">
+                <span className="font-medium">Tipo de gráfica</span>
+                <Select
+                  value={effectiveGraphStyle}
+                  onValueChange={(value) => setGraphStyle(value as GraphStyle)}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {graphStyles[graphAnalysis].map((style) => (
+                      <SelectItem key={style.value} value={style.value}>
+                        {style.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </label>
+            )}
+            {graphAnalysis === "transactions-date" && (
+              <label className="space-y-1 text-sm">
+                <span className="font-medium">Agrupar por</span>
+                <Select
+                  value={
+                    period === "day" || period === "week" || period === "month" ? period : "week"
+                  }
+                  onValueChange={(value) => setPeriod(value as ReportPeriod)}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="day">Día</SelectItem>
+                    <SelectItem value="week">Semana</SelectItem>
+                    <SelectItem value="month">Mes</SelectItem>
+                  </SelectContent>
+                </Select>
               </label>
             )}
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-sm text-muted-foreground">
-              {graphStatusFilter === "all" ? (
+            <div className="text-sm text-muted-foreground">
+              {graphAnalysis === "revenue-category" ? (
+                <>Recaudación: Bs {graphTotal.toFixed(2)}</>
+              ) : graphAnalysis === "passenger-status" ? (
                 <>
-                  Activos: {graphActiveTotal} · Suspendidos: {graphSuspendedTotal} · Total:{" "}
-                  {graphTotal} {graphEntity === "passenger" ? "pasajeros" : "choferes"}
+                  <span>
+                    Activos:{" "}
+                    {graphData.reduce((sum, entry) => sum + (entry.activeCount ?? 0), 0)}
+                  </span>
+                  <span className="mx-1">·</span>
+                  <span>
+                    Suspendidos:{" "}
+                    {graphData.reduce((sum, entry) => sum + (entry.suspendedCount ?? 0), 0)}
+                  </span>
                 </>
+              ) : graphAnalysis === "ticket-composition" ? (
+                <>
+                  Pasajeros principales:{" "}
+                  {graphData.find((entry) => entry.key === "titular")?.value ?? 0}
+                  {" · "}
+                  Acompañantes: {graphData.find((entry) => entry.key === "acompanante")?.value ?? 0}
+                </>
+              ) : graphAnalysis === "passenger-category" ? (
+                <>Pasajeros principales y acompañantes: {graphTotal}</>
               ) : (
                 <>
-                  {graphStatusLabels[graphStatusFilter]}: {graphTotal}{" "}
-                  {graphEntity === "passenger" ? "pasajeros" : "choferes"}
+                  Transacciones: {filteredRows.length} · Grupos: {graphData.length}
                 </>
               )}
-              {graphEntity === "driver" && showDriverLines ? ` · ${graphData.length} líneas` : ""}
-            </p>
+              <span className="block text-xs">
+                {startDate || endDate
+                  ? `Fechas del historial: ${startDate || "inicio"} – ${endDate || "actualidad"}`
+                  : "Fechas del historial: últimas 500 transacciones"}
+                {breakdown === "category" &&
+                  ` · Categorías: ${selectedCategories.map(nombre).join(", ") || "ninguna"}`}
+              </span>
+            </div>
             <Button
               size="sm"
               variant="outline"
               className="border-brand-blue/25 text-brand-blue hover:bg-brand-blue-light"
               onClick={downloadGraph}
-              disabled={dimensionProfilesLoading || graphData.length === 0}
+              disabled={loading || graphTotal === 0}
             >
               <Download className="mr-1 h-4 w-4" /> Descargar PNG
             </Button>
           </div>
-          {dimensionProfilesLoading ? (
+          {loading ? (
             <p className="py-12 text-center text-sm text-muted-foreground">
-              Cargando {graphEntity === "passenger" ? "pasajeros" : "choferes"}...
+              Cargando transacciones...
             </p>
-          ) : graphData.length > 0 ? (
-            <div className="overflow-x-auto">
+          ) : graphTotal > 0 ? (
+            <div className="w-full min-w-0">
               <svg
-                id="admin-users-chart"
+                id="admin-transactions-chart"
                 xmlns="http://www.w3.org/2000/svg"
                 width={graphSvgWidth}
                 height={graphSvgHeight}
                 viewBox={`0 0 ${graphSvgWidth} ${graphSvgHeight}`}
                 role="img"
                 aria-label={chartTitle}
-                className="block bg-white"
+                className="block h-auto w-full max-w-full bg-white"
               >
                 <rect width={graphSvgWidth} height={graphSvgHeight} fill="#ffffff" />
-                {graphStyle === "bar" ? (
-                  <>
-                    <line x1="20" y1="270" x2={graphSvgWidth - 20} y2="270" stroke="#cbd5e1" />
-                    {graphData.map((entry, index) => {
-                      const slotWidth = graphSvgWidth / graphData.length;
-                      const hasStatusSplit = graphStatusFilter === "all";
-                      const barWidth = Math.min(72, slotWidth * (hasStatusSplit ? 0.28 : 0.55));
-                      const centerX = slotWidth * index + slotWidth / 2;
-                      const series =
-                        graphStatusFilter === "all"
-                          ? [
-                              {
-                                label: "Activos",
-                                count: entry.activeCount,
-                                color: colorForStatus(entry.color, "active"),
-                              },
-                              {
-                                label: "Suspendidos",
-                                count: entry.suspendedCount,
-                                color: colorForStatus(entry.color, "suspended"),
-                              },
-                            ]
-                          : [
-                              {
-                                label: graphStatusLabels[graphStatusFilter],
-                                count: entry.count,
-                                color: entry.color,
-                              },
-                            ];
-                      return (
-                        <g key={entry.key}>
-                          {series.map((item, seriesIndex) => {
-                            const x = hasStatusSplit
-                              ? centerX - barWidth - 2 + seriesIndex * (barWidth + 4)
-                              : centerX - barWidth / 2;
-                            const barHeight = (item.count / maxGraphCount) * 210;
-                            const y = 260 - barHeight;
-                            return (
-                              <g key={`${entry.key}-${item.label}`}>
-                                <title>
-                                  {entry.label} · {item.label}: {item.count}
-                                </title>
-                                <rect
-                                  x={x}
-                                  y={y}
-                                  width={barWidth}
-                                  height={barHeight}
-                                  rx="5"
-                                  fill={item.color}
-                                />
-                                {item.count > 0 && (
-                                  <text
-                                    x={x + barWidth / 2}
-                                    y={y - 8}
-                                    textAnchor="middle"
-                                    fontSize="13"
-                                    fill="#111827"
-                                  >
-                                    {item.count}
-                                  </text>
-                                )}
-                              </g>
-                            );
-                          })}
-                          <text
-                            x={centerX}
-                            y="294"
-                            textAnchor="middle"
-                            fontSize="11"
-                            fill="#111827"
-                          >
-                            {entry.label.length > 18 ? `${entry.label.slice(0, 17)}…` : entry.label}
-                          </text>
-                        </g>
-                      );
-                    })}
-                    {graphStatusFilter === "all" && (
-                      <>
-                        <rect
-                          x="20"
-                          y="338"
-                          width="12"
-                          height="12"
-                          rx="2"
-                          fill={colorForStatus(graphData[0]?.color ?? chartColors[0], "active")}
-                        />
-                        <text x="38" y="348" fontSize="12" fill="#111827">
-                          Activos
-                        </text>
-                        <rect
-                          x="110"
-                          y="338"
-                          width="12"
-                          height="12"
-                          rx="2"
-                          fill={colorForStatus(graphData[0]?.color ?? chartColors[0], "suspended")}
-                        />
-                        <text x="128" y="348" fontSize="12" fill="#111827">
-                          Suspendidos
-                        </text>
-                      </>
-                    )}
-                  </>
-                ) : (
+                {effectiveGraphStyle === "pie" ? (
                   <>
                     {(() => {
                       let startAngle = -Math.PI / 2;
-                      return graphPieData.map((entry) => {
-                        const sweep = (entry.count / graphTotal) * Math.PI * 2;
+                      const pieData = graphData.filter((entry) => entry.value > 0);
+                      return pieData.map((entry) => {
+                        const sweep = (entry.value / graphTotal) * Math.PI * 2;
                         const endAngle = startAngle + sweep;
-                        const startX = 180 + 132 * Math.cos(startAngle);
-                        const startY = 180 + 132 * Math.sin(startAngle);
-                        const endX = 180 + 132 * Math.cos(endAngle);
-                        const endY = 180 + 132 * Math.sin(endAngle);
+                        const startX = 165 + 125 * Math.cos(startAngle);
+                        const startY = 165 + 125 * Math.sin(startAngle);
+                        const endX = 165 + 125 * Math.cos(endAngle);
+                        const endY = 165 + 125 * Math.sin(endAngle);
                         const largeArc = sweep > Math.PI ? 1 : 0;
-                        const path = `M 180 180 L ${startX} ${startY} A 132 132 0 ${largeArc} 1 ${endX} ${endY} Z`;
+                        const path = `M 165 165 L ${startX} ${startY} A 125 125 0 ${largeArc} 1 ${endX} ${endY} Z`;
                         startAngle = endAngle;
                         return (
                           <g key={entry.key}>
                             <title>
-                              {entry.label}: {entry.count}
+                              {entry.label}: {entry.value} (
+                              {((entry.value / graphTotal) * 100).toFixed(1)}%)
                             </title>
-                            {graphPieData.length === 1 ? (
-                              <circle cx="180" cy="180" r="132" fill={entry.color} />
+                            {pieData.length === 1 ? (
+                              <circle cx="165" cy="165" r="125" fill={entry.color} />
                             ) : (
                               <path d={path} fill={entry.color} stroke="#ffffff" strokeWidth="2" />
                             )}
@@ -3684,29 +3974,198 @@ function TransactionsPanel() {
                         );
                       });
                     })()}
-                    {graphPieData.map((entry, index) => (
-                      <g key={`legend-${entry.key}`}>
+                    {graphData
+                      .filter((entry) => entry.value > 0)
+                      .map((entry, index) => (
+                        <g key={`legend-${entry.key}`}>
+                          <rect
+                            x="330"
+                            y={38 + index * 28}
+                            width="14"
+                            height="14"
+                            rx="2"
+                            fill={entry.color}
+                          />
+                          <text x="354" y={50 + index * 28} fontSize="12" fill="#111827">
+                            <title>{entry.label}</title>
+                            {`${entry.label.slice(0, 38)}: ${graphAnalysis === "revenue-category" ? `Bs ${entry.value.toFixed(2)}` : entry.value} (${((entry.value / graphTotal) * 100).toFixed(1)}%)`}
+                          </text>
+                        </g>
+                      ))}
+                  </>
+                ) : effectiveGraphStyle === "line" ? (
+                  <>
+                    {[0, 1, 2, 3].map((line) => {
+                      const y = 300 - line * 80;
+                      return (
+                        <g key={`grid-${line}`}>
+                          <line x1="60" y1={y} x2="870" y2={y} stroke="#e2e8f0" />
+                          <text x="48" y={y + 4} textAnchor="end" fontSize="11" fill="#64748b">
+                            {Math.round((maxGraphValue * line) / 3)}
+                          </text>
+                        </g>
+                      );
+                    })}
+                    {(() => {
+                      const pointX = (index: number) =>
+                        graphData.length === 1
+                          ? 465
+                          : 60 + (index * 810) / (graphData.length - 1);
+                      const pointY = (value: number) => 300 - (value / maxGraphValue) * 240;
+                      const path = graphData
+                        .map(
+                          (entry, index) =>
+                            `${index === 0 ? "M" : "L"} ${pointX(index)} ${pointY(entry.value)}`,
+                        )
+                        .join(" ");
+                      const labelStep = Math.max(1, Math.ceil(graphData.length / 8));
+                      return (
+                        <>
+                          <path
+                            d={path}
+                            fill="none"
+                            stroke="#2563eb"
+                            strokeWidth="3"
+                            strokeLinejoin="round"
+                            strokeLinecap="round"
+                          />
+                          {graphData.map((entry, index) => (
+                            <g key={entry.key}>
+                              <title>
+                                {entry.label}: {entry.value} transacciones
+                              </title>
+                              <circle
+                                cx={pointX(index)}
+                                cy={pointY(entry.value)}
+                                r="5"
+                                fill="#2563eb"
+                                stroke="#ffffff"
+                                strokeWidth="2"
+                              />
+                              {index % labelStep === 0 && (
+                                <text
+                                  x={pointX(index)}
+                                  y="330"
+                                  textAnchor="middle"
+                                  fontSize="10"
+                                  fill="#475569"
+                                >
+                                  {entry.label.slice(0, 16)}
+                                </text>
+                              )}
+                            </g>
+                          ))}
+                        </>
+                      );
+                    })()}
+                  </>
+                ) : (
+                  <>
+                    {(() => {
+                      const barWidth = 555;
+                      const rowHeight = 40;
+                      return graphData.map((entry, index) => {
+                        const y = 28 + index * rowHeight;
+                        const width = (entry.value / maxGraphValue) * barWidth;
+                        const isStacked = effectiveGraphStyle === "stacked";
+                        const active = entry.activeCount ?? 0;
+                        const suspended = entry.suspendedCount ?? 0;
+                        const activeWidth = isStacked ? (active / maxGraphValue) * barWidth : width;
+                        const suspendedWidth = isStacked
+                          ? (suspended / maxGraphValue) * barWidth
+                          : 0;
+                        const valueLabel =
+                          graphAnalysis === "revenue-category"
+                            ? `Bs ${entry.value.toFixed(2)}`
+                            : String(entry.value);
+                        return (
+                          <g key={entry.key}>
+                            <title>
+                              {entry.label}: {valueLabel}
+                              {isStacked ? ` · Activos ${active} · Suspendidos ${suspended}` : ""}
+                            </title>
+                            <text x="18" y={y + 14} fontSize="12" fill="#111827">
+                              {entry.label.length > 32
+                                ? `${entry.label.slice(0, 31)}…`
+                                : entry.label}
+                            </text>
+                            <rect
+                              x="250"
+                              y={y}
+                              width={isStacked ? barWidth : width}
+                              height="20"
+                              rx="4"
+                              fill={isStacked ? "#f1f5f9" : entry.color}
+                            />
+                            {isStacked ? (
+                              <>
+                                <rect
+                                  x="250"
+                                  y={y}
+                                  width={activeWidth}
+                                  height="20"
+                                  rx="4"
+                                  fill="#16a34a"
+                                />
+                                <rect
+                                  x={250 + activeWidth}
+                                  y={y}
+                                  width={suspendedWidth}
+                                  height="20"
+                                  rx="4"
+                                  fill="#f97316"
+                                />
+                                <text x="820" y={y + 14} fontSize="11" fill="#111827">
+                                  {active} / {suspended}
+                                </text>
+                              </>
+                            ) : (
+                              <text
+                                x={Math.min(250 + width + 8, 820)}
+                                y={y + 14}
+                                fontSize="11"
+                                fill="#111827"
+                              >
+                                {valueLabel}
+                              </text>
+                            )}
+                          </g>
+                        );
+                      });
+                    })()}
+                    {effectiveGraphStyle === "stacked" && (
+                      <>
                         <rect
-                          x="370"
-                          y={42 + index * 26}
-                          width="14"
-                          height="14"
+                          x="250"
+                          y={graphSvgHeight - 28}
+                          width="12"
+                          height="12"
                           rx="2"
-                          fill={entry.color}
+                          fill="#16a34a"
                         />
-                        <text x="394" y={54 + index * 26} fontSize="12" fill="#111827">
-                          {entry.label} ({entry.count})
+                        <text x="268" y={graphSvgHeight - 18} fontSize="11" fill="#111827">
+                          Activos
                         </text>
-                      </g>
-                    ))}
+                        <rect
+                          x="340"
+                          y={graphSvgHeight - 28}
+                          width="12"
+                          height="12"
+                          rx="2"
+                          fill="#f97316"
+                        />
+                        <text x="358" y={graphSvgHeight - 18} fontSize="11" fill="#111827">
+                          Suspendidos
+                        </text>
+                      </>
+                    )}
                   </>
                 )}
               </svg>
             </div>
           ) : (
             <p className="py-12 text-center text-sm text-muted-foreground">
-              No hay {graphEntity === "passenger" ? "pasajeros" : "choferes"}{" "}
-              {graphStatusLabels[graphStatusFilter].toLowerCase()}.
+              No hay transacciones con los filtros seleccionados.
             </p>
           )}
         </DialogContent>

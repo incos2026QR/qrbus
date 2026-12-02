@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createFileRoute, useNavigate, Link } from "@tanstack/react-router";
 import { supabase } from "@/integrations/supabase/client";
+import type { Json } from "@/integrations/supabase/types";
 import { useSession } from "@/hooks/use-session";
 import { playSuccessChime } from "@/lib/sound";
 import { Button } from "@/components/ui/button";
@@ -38,6 +39,7 @@ import { STATUS_LABELS, isActiveStatus, isBlockedStatus } from "@/lib/categories
 import { ResubmitDocs, DRIVER_DOCS } from "@/components/ResubmitDocs";
 import { useTarifas } from "@/lib/tarifas";
 import QRCode from "qrcode";
+import type { jsPDF as JsPDFDocument } from "jspdf";
 
 export const Route = createFileRoute("/driver")({ ssr: false, component: DriverPage });
 
@@ -57,6 +59,135 @@ type FareBreakdownItem = {
   amount: number;
   kind: "titular" | "acompanante";
 };
+
+type DriverReportTx = Pick<
+  Tx,
+  "id" | "amount" | "category" | "verification_code" | "created_at" | "tickets"
+> & { fare_breakdown: Json };
+
+function getLocalDateInputValue(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function parseFareBreakdown(value: Json): FareBreakdownItem[] {
+  if (!Array.isArray(value)) return [];
+
+  return value.flatMap((item) => {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) return [];
+    const { category, tickets, amount, kind } = item;
+    if (typeof category !== "string" || (kind !== "titular" && kind !== "acompanante")) {
+      return [];
+    }
+    return [
+      {
+        category,
+        tickets: typeof tickets === "number" ? tickets : 1,
+        amount: typeof amount === "number" ? amount : 0,
+        kind,
+      },
+    ];
+  });
+}
+
+async function loadDriverReportLogoDataUrl() {
+  const image = new Image();
+  await new Promise<void>((resolve, reject) => {
+    image.onload = () => resolve();
+    image.onerror = () => reject(new Error("No se pudo cargar el logo de Pago Justo"));
+    image.src = "/icons/pasaje_qr_512x512.png";
+  });
+
+  const canvas = document.createElement("canvas");
+  canvas.width = image.naturalWidth;
+  canvas.height = image.naturalHeight;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("No se pudo preparar el logo para el reporte");
+  context.drawImage(image, 0, 0);
+  return canvas.toDataURL("image/png");
+}
+
+async function addDriverReportPdfHeader(pdf: JsPDFDocument, title: string, metadata: string[]) {
+  const logo = await loadDriverReportLogoDataUrl();
+  const margins = 14;
+  const pageWidth = pdf.internal.pageSize.getWidth();
+  pdf.addImage(logo, "PNG", margins, 8, 14, 14);
+  pdf.setFont("helvetica", "bold");
+  pdf.setFontSize(15);
+  pdf.setTextColor(7, 71, 131);
+  pdf.text("QR Pago Justo", margins + 19, 17);
+  pdf.setFontSize(12);
+  pdf.setTextColor(17, 24, 39);
+  pdf.text(title, margins, 29);
+  pdf.setFont("helvetica", "normal");
+  pdf.setFontSize(8);
+  pdf.setTextColor(71, 85, 105);
+  let y = 35;
+  for (const line of metadata) {
+    const wrapped = pdf.splitTextToSize(line, pageWidth - margins * 2);
+    pdf.text(wrapped, margins, y);
+    y += wrapped.length * 4;
+  }
+  pdf.setTextColor(17, 24, 39);
+  return y + 2;
+}
+
+type DriverPdfColumn = { title: string; width: number };
+
+function drawDriverReportPdfTable(
+  pdf: JsPDFDocument,
+  columns: DriverPdfColumn[],
+  rows: string[][],
+  startY: number,
+) {
+  const margins = 14;
+  const pageWidth = pdf.internal.pageSize.getWidth();
+  const pageHeight = pdf.internal.pageSize.getHeight();
+  const tableWidth = pageWidth - margins * 2;
+  const totalWeight = columns.reduce((total, column) => total + column.width, 0);
+  const columnWidths = columns.map((column) => (tableWidth * column.width) / totalWeight);
+  let y = startY;
+
+  const drawRow = (values: string[], header: boolean) => {
+    pdf.setFont("helvetica", header ? "bold" : "normal");
+    pdf.setFontSize(header ? 7 : 6.5);
+    const lines = values.map((value, index) =>
+      pdf.splitTextToSize(value || "—", columnWidths[index] - 4),
+    );
+    const rowHeight = Math.max(
+      7,
+      Math.max(...lines.map((cellLines) => cellLines.length)) * 3.5 + 4,
+    );
+    if (!header && y + rowHeight > pageHeight - margins) {
+      pdf.addPage();
+      y = 16;
+      drawRow(
+        columns.map((column) => column.title),
+        true,
+      );
+    }
+
+    let x = margins;
+    for (let index = 0; index < columns.length; index += 1) {
+      pdf.setDrawColor(148, 163, 184);
+      pdf.setLineWidth(0.15);
+      if (header) pdf.setFillColor(232, 240, 250);
+      pdf.rect(x, y, columnWidths[index], rowHeight, header ? "FD" : "S");
+      pdf.setTextColor(17, 24, 39);
+      pdf.text(lines[index], x + 2, y + 4.5);
+      x += columnWidths[index];
+    }
+    y += rowHeight;
+  };
+
+  drawRow(
+    columns.map((column) => column.title),
+    true,
+  );
+  rows.forEach((row) => drawRow(row, false));
+}
 
 function FareBreakdown({
   transaction,
@@ -143,6 +274,301 @@ function DriverPage() {
   const [hideMoney, setHideMoney] = useState(true);
   const [glow, setGlow] = useState(false);
   const [showCount, setShowCount] = useState<string>("5");
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportStartDate, setReportStartDate] = useState(() => getLocalDateInputValue());
+  const [reportEndDate, setReportEndDate] = useState(() => getLocalDateInputValue());
+  const [reportBusy, setReportBusy] = useState<"excel" | "pdf" | null>(null);
+
+  async function loadReportTransactions(): Promise<DriverReportTx[]> {
+    if (!userId || profile?.role !== "driver") {
+      throw new Error("No se pudo verificar la cuenta del chofer");
+    }
+    if (!reportStartDate || !reportEndDate || reportStartDate > reportEndDate) {
+      throw new Error("Selecciona un rango de fechas válido");
+    }
+
+    const start = new Date(`${reportStartDate}T00:00:00`);
+    const exclusiveEnd = new Date(`${reportEndDate}T00:00:00`);
+    exclusiveEnd.setDate(exclusiveEnd.getDate() + 1);
+    const transactions: DriverReportTx[] = [];
+    const pageSize = 1000;
+    let offset = 0;
+
+    while (true) {
+      const { data, error } = await supabase
+        .from("transactions")
+        .select("id, amount, category, verification_code, created_at, tickets, fare_breakdown")
+        .eq("driver_id", userId)
+        .gte("created_at", start.toISOString())
+        .lt("created_at", exclusiveEnd.toISOString())
+        .order("created_at", { ascending: true })
+        .order("id", { ascending: true })
+        .range(offset, offset + pageSize - 1);
+      if (error) throw new Error(`No se pudieron cargar los pagos: ${error.message}`);
+
+      const page = (data ?? []) as DriverReportTx[];
+      transactions.push(...page);
+      if (page.length < pageSize) return transactions;
+      offset += pageSize;
+    }
+  }
+
+  async function handleReportExport(format: "excel" | "pdf") {
+    setReportBusy(format);
+    try {
+      const transactions = await loadReportTransactions();
+      if (transactions.length === 0) {
+        toast.info("No hay pagos cancelados en el rango seleccionado");
+        return;
+      }
+
+      const driverName =
+        [profile?.first_name, profile?.paternal_surname, profile?.maternal_surname]
+          .filter(Boolean)
+          .join(" ") || "Chofer";
+      const driverDetails = [
+        `Chofer: ${driverName}`,
+        `Código: ${profile?.driver_code || "No disponible"} · Línea/unidad: ${
+          profile?.transport_line || "No disponible"
+        }`,
+      ];
+      const period =
+        `${new Date(`${reportStartDate}T00:00:00`).toLocaleDateString("es-BO")} - ` +
+        new Date(`${reportEndDate}T00:00:00`).toLocaleDateString("es-BO");
+      const generatedAt = new Date().toLocaleString("es-BO");
+      const passengerTotal = transactions.reduce(
+        (total, transaction) => total + Number(transaction.tickets ?? 1),
+        0,
+      );
+      const amountTotal = transactions.reduce(
+        (total, transaction) => total + Number(transaction.amount ?? 0),
+        0,
+      );
+      const summary = [
+        { label: "Transacciones canceladas", value: String(transactions.length) },
+        { label: "Total de pasajeros", value: String(passengerTotal) },
+        { label: "Monto cancelado", value: `Bs ${amountTotal.toFixed(2)}` },
+      ];
+
+      if (format === "pdf") {
+        const { jsPDF } = await import("jspdf");
+        const pdf = new jsPDF({ orientation: "landscape" });
+        const metadata = [
+          ...driverDetails,
+          `Periodo consultado: ${period}`,
+          `Generado: ${generatedAt}`,
+        ];
+        let y = await addDriverReportPdfHeader(pdf, "Reporte de pagos cancelados", metadata);
+        const pageWidth = pdf.internal.pageSize.getWidth();
+        const margin = 14;
+        const summaryWidth = (pageWidth - margin * 2) / summary.length;
+        summary.forEach((item, index) => {
+          const x = margin + index * summaryWidth;
+          pdf.setDrawColor(148, 163, 184);
+          pdf.setFillColor(245, 248, 252);
+          pdf.rect(x, y, summaryWidth, 15, "FD");
+          pdf.setFont("helvetica", "normal");
+          pdf.setFontSize(8);
+          pdf.text(item.label, x + 3, y + 5);
+          pdf.setFont("helvetica", "bold");
+          pdf.setFontSize(10);
+          pdf.text(item.value, x + 3, y + 11);
+        });
+        y += 21;
+        pdf.setFont("helvetica", "bold");
+        pdf.setFontSize(11);
+        pdf.text("Detalle de pagos cancelados", margin, y);
+        y += 3;
+        drawDriverReportPdfTable(
+          pdf,
+          [
+            { title: "Fecha y hora", width: 1.5 },
+            { title: "Código de validación", width: 1.2 },
+            { title: "Tipo de pasajero/tarifa principal", width: 1.5 },
+            { title: "Acompañantes/tarifas extra", width: 2.5 },
+            { title: "Cantidad de pasajeros", width: 1.1 },
+            { title: "Monto cancelado (Bs)", width: 1.2 },
+          ],
+          transactions.map((transaction) => {
+            const fareItems = parseFareBreakdown(transaction.fare_breakdown);
+            const holder = fareItems.find((item) => item.kind === "titular");
+            const companions = fareItems
+              .filter((item) => item.kind === "acompanante")
+              .map(
+                (item) => `${item.tickets > 1 ? `${item.tickets} × ` : ""}${nombre(item.category)}`,
+              )
+              .join(", ");
+            return [
+              new Date(transaction.created_at).toLocaleString("es-BO"),
+              transaction.verification_code,
+              nombre(holder?.category ?? transaction.category),
+              companions || "—",
+              String(transaction.tickets ?? 1),
+              Number(transaction.amount).toFixed(2),
+            ];
+          }),
+          y,
+        );
+        pdf.save(`pagos-cancelados-${reportStartDate}-${reportEndDate}.pdf`);
+      } else {
+        const { default: ExcelJS } = await import("exceljs");
+        const workbook = new ExcelJS.Workbook();
+        const logo = await loadDriverReportLogoDataUrl();
+        const logoId = workbook.addImage({ base64: logo, extension: "png" });
+        const worksheet = workbook.addWorksheet("Pagos cancelados");
+        worksheet.columns = [
+          { width: 24 },
+          { width: 22 },
+          { width: 28 },
+          { width: 38 },
+          { width: 20 },
+          { width: 22 },
+        ];
+        worksheet.mergeCells("A1:B4");
+        worksheet.mergeCells("C1:F1");
+        worksheet.mergeCells("C2:F2");
+        worksheet.mergeCells("C3:F3");
+        worksheet.mergeCells("C4:F4");
+        worksheet.mergeCells("C5:F5");
+        worksheet.mergeCells("C6:F6");
+        worksheet.addImage(logoId, {
+          tl: { col: 0.12, row: 0.12 },
+          ext: { width: 58, height: 58 },
+        });
+        worksheet.getCell("C1").value = "QR Pago Justo";
+        worksheet.getCell("C1").font = {
+          name: "Arial",
+          size: 20,
+          bold: true,
+          color: { argb: "FF0758A5" },
+        };
+        worksheet.getCell("C2").value = "Reporte de pagos cancelados";
+        worksheet.getCell("C2").font = {
+          name: "Arial",
+          size: 15,
+          bold: true,
+          color: { argb: "FF111827" },
+        };
+        worksheet.getCell("C3").value = driverDetails[0];
+        worksheet.getCell("C4").value = driverDetails[1];
+        worksheet.getCell("C5").value = `Periodo consultado: ${period}`;
+        worksheet.getCell("C6").value = `Generado: ${generatedAt}`;
+        for (const cell of ["C1", "C2", "C3", "C4", "C5", "C6"]) {
+          worksheet.getCell(cell).alignment = { vertical: "middle", wrapText: true };
+        }
+        for (let row = 1; row <= 6; row += 1) worksheet.getRow(row).height = row <= 2 ? 26 : 20;
+
+        const border = {
+          top: { style: "thin" as const, color: { argb: "FFCBD5E1" } },
+          bottom: { style: "thin" as const, color: { argb: "FFCBD5E1" } },
+          left: { style: "thin" as const, color: { argb: "FFCBD5E1" } },
+          right: { style: "thin" as const, color: { argb: "FFCBD5E1" } },
+        };
+        const summaryLabels = [
+          "Transacciones canceladas",
+          "Total de pasajeros",
+          "Monto cancelado (Bs)",
+        ];
+        const summaryValues = [transactions.length, passengerTotal, Number(amountTotal.toFixed(2))];
+        for (let index = 0; index < summary.length; index += 1) {
+          const firstColumn = index * 2 + 1;
+          worksheet.mergeCells(8, firstColumn, 8, firstColumn + 1);
+          worksheet.mergeCells(9, firstColumn, 9, firstColumn + 1);
+          const labelCell = worksheet.getCell(8, firstColumn);
+          labelCell.value = summaryLabels[index];
+          labelCell.font = { name: "Arial", size: 10, bold: true, color: { argb: "FF0758A5" } };
+          labelCell.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
+          const valueCell = worksheet.getCell(9, firstColumn);
+          valueCell.value = summaryValues[index];
+          valueCell.font = { name: "Arial", size: 12, bold: true, color: { argb: "FF111827" } };
+          valueCell.alignment = { horizontal: "center", vertical: "middle" };
+          for (let row = 8; row <= 9; row += 1) {
+            for (let column = firstColumn; column <= firstColumn + 1; column += 1) {
+              worksheet.getCell(row, column).border = border;
+            }
+          }
+        }
+
+        worksheet.mergeCells("A11:F11");
+        worksheet.getCell("A11").value = "Detalle de pagos cancelados";
+        worksheet.getCell("A11").font = {
+          name: "Arial",
+          size: 12,
+          bold: true,
+          color: { argb: "FF111827" },
+        };
+        const headers = [
+          "Fecha y hora",
+          "Código de validación",
+          "Tipo de pasajero/tarifa principal",
+          "Acompañantes/tarifas extra",
+          "Cantidad de pasajeros",
+          "Monto cancelado (Bs)",
+        ];
+        const headerRow = worksheet.getRow(12);
+        headers.forEach((header, index) => {
+          const cell = headerRow.getCell(index + 1);
+          cell.value = header;
+          cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF0758A5" } };
+          cell.font = { name: "Arial", size: 10, bold: true, color: { argb: "FFFFFFFF" } };
+          cell.alignment = { vertical: "middle", horizontal: "center", wrapText: true };
+          cell.border = border;
+        });
+        headerRow.height = 32;
+
+        for (const transaction of transactions) {
+          const fareItems = parseFareBreakdown(transaction.fare_breakdown);
+          const holder = fareItems.find((item) => item.kind === "titular");
+          const companions = fareItems
+            .filter((item) => item.kind === "acompanante")
+            .map(
+              (item) => `${item.tickets > 1 ? `${item.tickets} × ` : ""}${nombre(item.category)}`,
+            )
+            .join(", ");
+          const row = worksheet.addRow([
+            new Date(transaction.created_at).toLocaleString("es-BO"),
+            transaction.verification_code,
+            nombre(holder?.category ?? transaction.category),
+            companions || "—",
+            Number(transaction.tickets ?? 1),
+            Number(transaction.amount),
+          ]);
+          row.height = 24;
+          row.eachCell({ includeEmpty: true }, (cell) => {
+            cell.font = { name: "Arial", size: 10, color: { argb: "FF111827" } };
+            cell.alignment = { vertical: "middle", wrapText: true };
+            cell.border = border;
+          });
+        }
+        worksheet.autoFilter = {
+          from: { row: 12, column: 1 },
+          to: { row: Math.max(12, worksheet.rowCount), column: headers.length },
+        };
+        worksheet.views = [{ state: "frozen", ySplit: 12, showGridLines: false }];
+        worksheet.pageSetup = { orientation: "landscape", fitToPage: true, fitToWidth: 1 };
+        workbook.creator = "QR Pago Justo";
+        const output = await workbook.xlsx.writeBuffer();
+        const file = new Blob([output], {
+          type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        });
+        const downloadUrl = URL.createObjectURL(file);
+        const link = document.createElement("a");
+        link.href = downloadUrl;
+        link.download = `pagos-cancelados-${reportStartDate}-${reportEndDate}.xlsx`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 0);
+      }
+
+      toast.success(`Reporte ${format === "pdf" ? "PDF" : "Excel"} generado`);
+      setReportOpen(false);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "No se pudo generar el reporte");
+    } finally {
+      setReportBusy(null);
+    }
+  }
 
   async function downloadQr() {
     if (!codeQr) return;
@@ -698,9 +1124,9 @@ function DriverPage() {
 
       {/* 2. Validaciones recientes */}
       <Card className="border-brand-blue/15 p-4 shadow-md">
-        <div className="flex items-center justify-between gap-2 mb-2">
+        <div className="mb-2 flex flex-col items-start justify-between gap-2 sm:flex-row sm:items-center">
           <h3 className="font-semibold">Validaciones recientes</h3>
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1">
             {["3", "5", "10", "all"].map((v) => (
               <Button
                 key={v}
@@ -716,6 +1142,92 @@ function DriverPage() {
                 {v === "all" ? "Todas" : v}
               </Button>
             ))}
+            <Dialog open={reportOpen} onOpenChange={setReportOpen}>
+              <DialogTrigger asChild>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 border-brand-blue/20 px-2 text-xs text-brand-blue hover:bg-brand-blue-light"
+                >
+                  <Download className="mr-1 h-3.5 w-3.5" />
+                  Reporte
+                </Button>
+              </DialogTrigger>
+              <DialogContent className="w-[calc(100%-2rem)] sm:max-w-md">
+                <DialogHeader>
+                  <DialogTitle>Reporte de pagos cancelados</DialogTitle>
+                </DialogHeader>
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-sm text-muted-foreground">
+                      Selecciona el periodo para consultar tus pagos cancelados.
+                    </p>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="shrink-0 text-brand-blue hover:bg-brand-blue-light"
+                      onClick={() => {
+                        const today = getLocalDateInputValue();
+                        setReportStartDate(today);
+                        setReportEndDate(today);
+                      }}
+                    >
+                      Hoy
+                    </Button>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-2">
+                      <Label htmlFor="driver-report-start">Fecha inicio</Label>
+                      <Input
+                        id="driver-report-start"
+                        type="date"
+                        value={reportStartDate}
+                        onChange={(event) => setReportStartDate(event.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Label htmlFor="driver-report-end">Fecha fin</Label>
+                      <Input
+                        id="driver-report-end"
+                        type="date"
+                        value={reportEndDate}
+                        onChange={(event) => setReportEndDate(event.target.value)}
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="w-full border-brand-blue/25 text-brand-blue hover:bg-brand-blue-light"
+                      onClick={() => void handleReportExport("excel")}
+                      disabled={reportBusy !== null}
+                    >
+                      {reportBusy === "excel" ? (
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      ) : (
+                        <Download className="mr-2 h-4 w-4" />
+                      )}
+                      Exportar Excel
+                    </Button>
+                    <Button
+                      type="button"
+                      className="w-full bg-brand-blue text-white hover:bg-brand-blue-dark focus-visible:ring-brand-orange"
+                      onClick={() => void handleReportExport("pdf")}
+                      disabled={reportBusy !== null}
+                    >
+                      {reportBusy === "pdf" ? (
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      ) : (
+                        <Download className="mr-2 h-4 w-4" />
+                      )}
+                      Generar reporte PDF
+                    </Button>
+                  </div>
+                </div>
+              </DialogContent>
+            </Dialog>
           </div>
         </div>
         <div className="divide-y text-sm">
