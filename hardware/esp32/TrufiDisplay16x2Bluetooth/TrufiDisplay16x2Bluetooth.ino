@@ -4,6 +4,7 @@
 #include <BLEDevice.h>
 #include <BLEServer.h>
 #include <BLEUtils.h>
+#include <esp_arduino_version.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 
@@ -16,6 +17,11 @@ const int PIN_SCL = 22;
 const int PIN_LED_OK = 18;
 const int PIN_LED_FAIL = 19;
 const int PIN_BUZZER = 23;
+const uint32_t BUZZER_FREQUENCY_HZ = 2000;
+const uint32_t BUZZER_DURATION_MS = 60;
+const uint8_t BUZZER_DUTY = 179; // 70% duty, approx. 80% of the 50% waveform amplitude.
+const uint8_t BUZZER_RESOLUTION_BITS = 8;
+const uint8_t BUZZER_CHANNEL = 0;
 const char *DEVICE_NAME = "Trufi_Hardware_01";
 const char *SERVICE_UUID = "0000ffe0-0000-1000-8000-00805f9b34fb";
 const char *CHARACTERISTIC_UUID = "0000ffe1-0000-1000-8000-00805f9b34fb";
@@ -43,6 +49,9 @@ Payment activePayment;
 bool paymentActive = false;
 uint32_t paymentStartedAt = 0;
 uint8_t lastPage = 255;
+uint32_t buzzerStartedAt = 0;
+bool buzzerActive = false;
+bool buzzerReady = false;
 
 const char *categoryName(char category) {
   switch (category) {
@@ -222,6 +231,42 @@ void drawDetails(const Payment &payment, uint8_t itemIndex) {
   printLine(1, secondLine);
 }
 
+bool setupBuzzer() {
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  if (!ledcAttach(PIN_BUZZER, BUZZER_FREQUENCY_HZ, BUZZER_RESOLUTION_BITS)) {
+    return false;
+  }
+#else
+  if (ledcSetup(BUZZER_CHANNEL, BUZZER_FREQUENCY_HZ, BUZZER_RESOLUTION_BITS) == 0) {
+    return false;
+  }
+  ledcAttachPin(PIN_BUZZER, BUZZER_CHANNEL);
+#endif
+  return true;
+}
+
+void setBuzzerDuty(uint8_t duty) {
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcWrite(PIN_BUZZER, duty);
+#else
+  ledcWrite(BUZZER_CHANNEL, duty);
+#endif
+}
+
+void startBuzzer() {
+  if (!buzzerReady) return;
+  setBuzzerDuty(BUZZER_DUTY);
+  buzzerStartedAt = millis();
+  buzzerActive = true;
+}
+
+void updateBuzzer() {
+  if (buzzerActive && millis() - buzzerStartedAt >= BUZZER_DURATION_MS) {
+    setBuzzerDuty(0);
+    buzzerActive = false;
+  }
+}
+
 void startPayment(const Payment &payment) {
   activePayment = payment;
   paymentActive = true;
@@ -229,17 +274,21 @@ void startPayment(const Payment &payment) {
   lastPage = 255;
   digitalWrite(PIN_LED_OK, HIGH);
   digitalWrite(PIN_LED_FAIL, LOW);
-  tone(PIN_BUZZER, 2000, 150);
+  startBuzzer();
 }
 
 void setup() {
   Serial.begin(115200);
   pinMode(PIN_LED_OK, OUTPUT);
   pinMode(PIN_LED_FAIL, OUTPUT);
-  pinMode(PIN_BUZZER, OUTPUT);
   digitalWrite(PIN_LED_OK, LOW);
   digitalWrite(PIN_LED_FAIL, LOW);
-  digitalWrite(PIN_BUZZER, LOW);
+  buzzerReady = setupBuzzer();
+  if (!buzzerReady) {
+    Serial.println("ERROR: no se pudo configurar el buzzer");
+  } else {
+    setBuzzerDuty(0);
+  }
 
   Wire.begin(PIN_SDA, PIN_SCL);
   lcd.init();
@@ -266,10 +315,13 @@ void setup() {
   advertising->addServiceUUID(SERVICE_UUID);
   advertising->setScanResponse(true);
   advertising->start();
-  Serial.println("Esperando conexion BLE: Trufi_Hardware_01");
+  Serial.print("Esperando conexion BLE: ");
+  Serial.println(DEVICE_NAME);
 }
 
 void loop() {
+  updateBuzzer();
+
   Payment queuedPayment;
   if (xQueueReceive(paymentQueue, &queuedPayment, 0) == pdTRUE) {
     startPayment(queuedPayment);

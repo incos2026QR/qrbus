@@ -20,7 +20,7 @@ export async function linkHardware(): Promise<string> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const bt = (navigator as any).bluetooth;
   const device = await bt.requestDevice({
-    filters: [{ name: "Trufi_Hardware_01" }],
+    filters: [{ services: [SERVICE_UUID] }],
     optionalServices: [SERVICE_UUID],
   });
   const server = await device.gatt.connect();
