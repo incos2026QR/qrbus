@@ -95,8 +95,11 @@ type DriverRatingStats = {
   totalRatings: number;
   averageRating: number | null;
   ratedDrivers: number;
+  registeredDrivers: number;
   buckets: { rating: number; count: number; percentage: number }[];
 };
+
+type DriverRatingOrder = "best" | "worst";
 
 type DriverRatingRankingEntry = {
   id: string;
@@ -108,6 +111,18 @@ type DriverRatingRankingEntry = {
 };
 
 type DriverRatingRankingLimit = "10" | "20" | "all";
+
+function getDriverRatingSentimentTotals(buckets: DriverRatingStats["buckets"]) {
+  return buckets.reduce(
+    (totals, bucket) => {
+      if (bucket.rating >= 4) totals.positive += bucket.count;
+      else if (bucket.rating >= 2.5) totals.neutral += bucket.count;
+      else totals.negative += bucket.count;
+      return totals;
+    },
+    { positive: 0, neutral: 0, negative: 0 },
+  );
+}
 
 type IndividualDriverRatingStats = {
   totalRatings: number;
@@ -351,6 +366,7 @@ function UserTable({
   const [driverRatingRanking, setDriverRatingRanking] = useState<DriverRatingRankingEntry[]>([]);
   const [driverRatingRankingLimit, setDriverRatingRankingLimit] =
     useState<DriverRatingRankingLimit>("10");
+  const [driverRatingOrder, setDriverRatingOrder] = useState<DriverRatingOrder>("best");
   const [selectedRatingDriver, setSelectedRatingDriver] = useState<Profile | null>(null);
   const [individualRatingStatsLoading, setIndividualRatingStatsLoading] = useState(false);
   const [individualRatingStatsError, setIndividualRatingStatsError] = useState("");
@@ -429,10 +445,14 @@ function UserTable({
     setDriverRatingStatsLoading(true);
     setDriverRatingStatsError("");
     try {
-      const { data, error } = await supabase.from("driver_rating_report_summary").select("*");
-      if (error) throw new Error(error.message);
+      const [summaryResult, driverCountResult] = await Promise.all([
+        supabase.from("driver_rating_report_summary").select("*"),
+        supabase.from("drivers").select("id", { count: "exact", head: true }),
+      ]);
+      if (summaryResult.error) throw new Error(summaryResult.error.message);
+      if (driverCountResult.error) throw new Error(driverCountResult.error.message);
 
-      const summaryRows = data ?? [];
+      const summaryRows = summaryResult.data ?? [];
       const driverIds = summaryRows.flatMap((row) => (row.driver_id ? [row.driver_id] : []));
       const { data: drivers, error: driversError } = driverIds.length
         ? await supabase
@@ -482,6 +502,7 @@ function UserTable({
         totalRatings,
         averageRating: totalRatings ? ratingPoints / totalRatings : null,
         ratedDrivers: summaryRows.filter((row) => Number(row.rating_count ?? 0) > 0).length,
+        registeredDrivers: driverCountResult.count ?? 0,
         buckets: buckets.map((bucket) => ({
           ...bucket,
           percentage: totalRatings ? (bucket.count / totalRatings) * 100 : 0,
@@ -497,10 +518,19 @@ function UserTable({
     }
   }
 
+  const orderedDriverRatingRanking = [...driverRatingRanking].sort((first, second) =>
+    driverRatingOrder === "best"
+      ? second.averageRating - first.averageRating ||
+        second.ratingCount - first.ratingCount ||
+        first.name.localeCompare(second.name, "es")
+      : first.averageRating - second.averageRating ||
+        second.ratingCount - first.ratingCount ||
+        first.name.localeCompare(second.name, "es"),
+  );
   const visibleDriverRatingRanking =
     driverRatingRankingLimit === "all"
-      ? driverRatingRanking
-      : driverRatingRanking.slice(0, Number(driverRatingRankingLimit));
+      ? orderedDriverRatingRanking
+      : orderedDriverRatingRanking.slice(0, Number(driverRatingRankingLimit));
 
   function getDriverRatingRankingLabel() {
     return driverRatingRankingLimit === "all"
@@ -638,34 +668,139 @@ function UserTable({
   async function exportDriverRatingStats() {
     if (!driverRatingStats) return;
     try {
-      const XLSX = await import("xlsx-js-style");
-      const summarySheet = XLSX.utils.json_to_sheet([
-        {
-          "Total de calificaciones": driverRatingStats.totalRatings,
-          "Promedio general": driverRatingStats.averageRating
-            ? Number(driverRatingStats.averageRating.toFixed(2))
-            : "Sin calificaciones",
-          "Choferes calificados": driverRatingStats.ratedDrivers,
-        },
-      ]);
-      const distributionSheet = XLSX.utils.json_to_sheet(
-        driverRatingStats.buckets.map((bucket) => ({
-          Calificación: bucket.rating,
-          Total: bucket.count,
-          Porcentaje: bucket.percentage / 100,
-        })),
-      );
-      styleReportWorksheet(XLSX, summarySheet);
-      styleReportWorksheet(XLSX, distributionSheet);
-      for (let row = 2; row <= driverRatingStats.buckets.length + 1; row += 1) {
-        const percentageCell = distributionSheet[`C${row}`];
-        if (percentageCell) percentageCell.z = "0.00%";
-      }
+      const { default: ExcelJS } = await import("exceljs");
+      const workbook = new ExcelJS.Workbook();
+      const logo = await loadReportLogoDataUrl();
+      const logoId = workbook.addImage({ base64: logo, extension: "png" });
+      const sentimentTotals = getDriverRatingSentimentTotals(driverRatingStats.buckets);
 
-      const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, summarySheet, "Resumen");
-      XLSX.utils.book_append_sheet(workbook, distributionSheet, "Calificaciones");
-      XLSX.writeFile(workbook, "estadisticas-calificaciones-choferes.xlsx");
+      const addBrandedSheet = (
+        name: string,
+        headers: string[],
+        rows: (string | number)[][],
+        widths: number[],
+      ) => {
+        const worksheet = workbook.addWorksheet(name);
+        const lastColumn = Math.max(headers.length, 4);
+        worksheet.columns = Array.from({ length: lastColumn }, (_, index) => ({
+          key: `column${index + 1}`,
+          width: widths[index] ?? 18,
+        }));
+        worksheet.mergeCells(1, 1, 3, 2);
+        worksheet.mergeCells(1, 3, 2, lastColumn);
+        worksheet.mergeCells(4, 1, 4, lastColumn);
+        worksheet.addImage(logoId, {
+          tl: { col: 0.12, row: 0.12 },
+          ext: { width: 58, height: 58 },
+        });
+        worksheet.getRow(1).height = 28;
+        worksheet.getRow(2).height = 28;
+        worksheet.getRow(3).height = 10;
+        worksheet.getRow(4).height = 28;
+        worksheet.getRow(5).height = 8;
+        worksheet.getRow(6).height = 8;
+
+        const brandCell = worksheet.getCell(1, 3);
+        brandCell.value = "QR Pago Justo";
+        brandCell.font = { name: "Arial", size: 20, bold: true, color: { argb: "FF0758A5" } };
+        brandCell.alignment = { vertical: "middle" };
+
+        const titleCell = worksheet.getCell(4, 1);
+        titleCell.value = "Calificaciones de usuarios a choferes";
+        titleCell.font = { name: "Arial", size: 15, bold: true, color: { argb: "FF111827" } };
+        titleCell.alignment = { vertical: "middle" };
+
+        const headerRow = worksheet.getRow(7);
+        headers.forEach((header, index) => {
+          const cell = headerRow.getCell(index + 1);
+          cell.value = header;
+          cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF0758A5" } };
+          cell.font = { name: "Arial", size: 10, bold: true, color: { argb: "FFFFFFFF" } };
+          cell.alignment = { vertical: "middle", horizontal: "center", wrapText: true };
+          cell.border = {
+            top: { style: "thin", color: { argb: "FFCBD5E1" } },
+            bottom: { style: "thin", color: { argb: "FFCBD5E1" } },
+            left: { style: "thin", color: { argb: "FFCBD5E1" } },
+            right: { style: "thin", color: { argb: "FFCBD5E1" } },
+          };
+        });
+        headerRow.height = 30;
+
+        rows.forEach((values) => {
+          const row = worksheet.addRow(values);
+          row.height = 24;
+          row.eachCell({ includeEmpty: true }, (cell, columnNumber) => {
+            cell.font = { name: "Arial", size: 10, color: { argb: "FF111827" } };
+            cell.alignment = {
+              vertical: "middle",
+              horizontal: columnNumber === 1 ? "left" : "center",
+              wrapText: true,
+            };
+            cell.border = {
+              top: { style: "thin", color: { argb: "FFCBD5E1" } },
+              bottom: { style: "thin", color: { argb: "FFCBD5E1" } },
+              left: { style: "thin", color: { argb: "FFCBD5E1" } },
+              right: { style: "thin", color: { argb: "FFCBD5E1" } },
+            };
+          });
+        });
+        worksheet.autoFilter = {
+          from: { row: 7, column: 1 },
+          to: { row: Math.max(7, worksheet.rowCount), column: headers.length },
+        };
+        worksheet.views = [{ state: "frozen", ySplit: 7, showGridLines: false }];
+        return worksheet;
+      };
+
+      addBrandedSheet(
+        "Resumen",
+        ["Indicador", "Total"],
+        [
+          ["Calificaciones recibidas", driverRatingStats.totalRatings],
+          [
+            "Promedio general",
+            driverRatingStats.averageRating === null
+              ? "Sin calificaciones"
+              : Number(driverRatingStats.averageRating.toFixed(2)),
+          ],
+          ["Choferes calificados", driverRatingStats.ratedDrivers],
+          ["Choferes inscritos", driverRatingStats.registeredDrivers],
+        ],
+        [32, 20],
+      );
+      addBrandedSheet(
+        "Satisfacción",
+        ["Nivel de satisfacción", "Total"],
+        [
+          ["Positivas (4–5 estrellas)", sentimentTotals.positive],
+          ["Neutras (2,5–3,5 estrellas)", sentimentTotals.neutral],
+          ["Negativas (0,5–2 estrellas)", sentimentTotals.negative],
+        ],
+        [32, 20],
+      );
+      const distributionSheet = addBrandedSheet(
+        "Calificaciones",
+        ["Calificación", "Total", "Porcentaje"],
+        driverRatingStats.buckets.map((bucket) => [
+          bucket.rating,
+          bucket.count,
+          bucket.percentage / 100,
+        ]),
+        [20, 16, 20],
+      );
+      distributionSheet.getColumn(3).numFmt = "0.00%";
+
+      const output = await workbook.xlsx.writeBuffer();
+      const url = URL.createObjectURL(
+        new Blob([output], {
+          type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        }),
+      );
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "estadisticas-calificaciones-choferes.xlsx";
+      link.click();
+      URL.revokeObjectURL(url);
       toast.success("Estadísticas exportadas a Excel");
     } catch (error) {
       toast.error(
@@ -681,22 +816,110 @@ function UserTable({
       return;
     }
 
-    const imageUrl = URL.createObjectURL(
-      new Blob([new XMLSerializer().serializeToString(svg)], {
-        type: "image/svg+xml;charset=utf-8",
-      }),
-    );
+    let imageUrl: string | null = null;
     try {
+      const exportSvg = svg.cloneNode(true) as SVGSVGElement;
+      exportSvg.setAttribute("width", "1500");
+      exportSvg.setAttribute("height", "1020");
+      exportSvg.setAttribute("viewBox", "0 0 1000 680");
+      const graph = document.createElementNS("http://www.w3.org/2000/svg", "g");
+      graph.setAttribute("transform", "translate(10 135) scale(1.25)");
+      Array.from(exportSvg.childNodes).forEach((child) => graph.appendChild(child));
+      exportSvg.appendChild(graph);
+
+      const logo = await loadReportLogoDataUrl();
+      const createSvgElement = (name: string, attributes: Record<string, string>) => {
+        const element = document.createElementNS("http://www.w3.org/2000/svg", name);
+        Object.entries(attributes).forEach(([attribute, value]) =>
+          element.setAttribute(attribute, value),
+        );
+        return element;
+      };
+      const header = createSvgElement("g", {});
+      header.setAttribute("transform", "scale(1.25)");
+      header.appendChild(
+        createSvgElement("image", {
+          x: "16",
+          y: "8",
+          width: "36",
+          height: "36",
+          href: logo,
+        }),
+      );
+      const brand = createSvgElement("text", {
+        x: "60",
+        y: "24",
+        "font-size": "15",
+        "font-weight": "600",
+        fill: "#0758a5",
+      });
+      brand.textContent = "QR Pago Justo";
+      header.appendChild(brand);
+      const title = createSvgElement("text", {
+        x: "60",
+        y: "43",
+        "font-size": "13",
+        "font-weight": "600",
+        fill: "#111827",
+      });
+      title.textContent = "Estadísticas de calificaciones de choferes";
+      header.appendChild(title);
+
+      const ratingStats = [
+        ["Calificaciones recibidas", String(driverRatingStats?.totalRatings ?? 0)],
+        ["Promedio general", `${driverRatingStats?.averageRating?.toFixed(2) ?? "—"} / 5`],
+        ["Choferes calificados", String(driverRatingStats?.ratedDrivers ?? 0)],
+        ["Choferes inscritos", String(driverRatingStats?.registeredDrivers ?? 0)],
+      ];
+      ratingStats.forEach(([label, value], index) => {
+        const x = 16 + index * 184;
+        header.appendChild(
+          createSvgElement("rect", {
+            x: String(x),
+            y: "58",
+            width: "174",
+            height: "48",
+            rx: "6",
+            fill: "#ffffff",
+            stroke: "#e2e8f0",
+          }),
+        );
+        const labelElement = createSvgElement("text", {
+          x: String(x + 10),
+          y: "77",
+          "font-size": "10",
+          fill: "#64748b",
+        });
+        labelElement.textContent = label;
+        header.appendChild(labelElement);
+        const valueElement = createSvgElement("text", {
+          x: String(x + 10),
+          y: "97",
+          "font-size": "16",
+          "font-weight": "600",
+          fill: "#111827",
+        });
+        valueElement.textContent = value;
+        header.appendChild(valueElement);
+      });
+      exportSvg.insertBefore(header, graph);
+
+      const svgUrl = URL.createObjectURL(
+        new Blob([new XMLSerializer().serializeToString(exportSvg)], {
+          type: "image/svg+xml;charset=utf-8",
+        }),
+      );
+      imageUrl = svgUrl;
       const image = new Image();
       await new Promise<void>((resolve, reject) => {
         image.onload = () => resolve();
         image.onerror = () => reject(new Error("No se pudo preparar la gráfica"));
-        image.src = imageUrl;
+        image.src = svgUrl;
       });
 
       const canvas = document.createElement("canvas");
-      canvas.width = svg.viewBox.baseVal.width;
-      canvas.height = svg.viewBox.baseVal.height;
+      canvas.width = exportSvg.width.baseVal.value;
+      canvas.height = exportSvg.height.baseVal.value;
       const context = canvas.getContext("2d");
       if (!context) throw new Error("No se pudo crear la imagen para descargar");
       context.fillStyle = "#ffffff";
@@ -717,7 +940,7 @@ function UserTable({
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "No se pudo descargar la gráfica");
     } finally {
-      URL.revokeObjectURL(imageUrl);
+      if (imageUrl) URL.revokeObjectURL(imageUrl);
     }
   }
 
@@ -751,6 +974,9 @@ function UserTable({
   const maxDriverRatingCount = Math.max(
     1,
     ...(driverRatingStats?.buckets.map((bucket) => bucket.count) ?? []),
+  );
+  const driverRatingSentimentTotals = getDriverRatingSentimentTotals(
+    driverRatingStats?.buckets ?? [],
   );
 
   async function saveCategory() {
@@ -823,7 +1049,7 @@ function UserTable({
               value="active"
               className="min-h-11 whitespace-normal px-2 py-2 text-center leading-tight text-brand-blue-dark data-[state=active]:bg-brand-blue data-[state=active]:text-white sm:px-3"
             >
-              Inscritos / Activos
+              Inscritos / Activos ({rows.filter((row) => row.status === "active").length})
             </TabsTrigger>
             <TabsTrigger
               value="suspendedRejected"
@@ -907,38 +1133,9 @@ function UserTable({
 
       <Dialog open={driverRatingStatsOpen} onOpenChange={setDriverRatingStatsOpen}>
         <DialogContent className="max-h-[90vh] w-[95vw] max-w-4xl overflow-y-auto border-brand-blue/20">
-          <DialogHeader>
+          <DialogHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0 pr-8 text-left">
             <DialogTitle>Estadísticas de calificaciones de choferes</DialogTitle>
-          </DialogHeader>
-          {driverRatingStatsLoading ? (
-            <p className="py-10 text-center text-sm text-muted-foreground">
-              Cargando estadísticas...
-            </p>
-          ) : driverRatingStatsError ? (
-            <div className="space-y-3">
-              <p className="text-sm text-destructive">{driverRatingStatsError}</p>
-              <Button variant="outline" onClick={openDriverRatingStats}>
-                Reintentar
-              </Button>
-            </div>
-          ) : driverRatingStats ? (
-            <div className="space-y-4">
-              <div className="grid gap-3 sm:grid-cols-3">
-                <div className="rounded-md border p-3">
-                  <p className="text-xs text-muted-foreground">Calificaciones recibidas</p>
-                  <p className="text-xl font-semibold">{driverRatingStats.totalRatings}</p>
-                </div>
-                <div className="rounded-md border p-3">
-                  <p className="text-xs text-muted-foreground">Promedio general</p>
-                  <p className="text-xl font-semibold">
-                    {driverRatingStats.averageRating?.toFixed(2) ?? "—"} / 5
-                  </p>
-                </div>
-                <div className="rounded-md border p-3">
-                  <p className="text-xs text-muted-foreground">Choferes calificados</p>
-                  <p className="text-xl font-semibold">{driverRatingStats.ratedDrivers}</p>
-                </div>
-              </div>
+            {!driverRatingStatsLoading && !driverRatingStatsError && driverRatingStats && (
               <div className="flex flex-wrap justify-end gap-2">
                 <Button
                   variant="outline"
@@ -956,25 +1153,57 @@ function UserTable({
                   <Download className="mr-1 h-4 w-4" /> Descargar imagen
                 </Button>
               </div>
+            )}
+          </DialogHeader>
+          {driverRatingStatsLoading ? (
+            <p className="py-10 text-center text-sm text-muted-foreground">
+              Cargando estadísticas...
+            </p>
+          ) : driverRatingStatsError ? (
+            <div className="space-y-3">
+              <p className="text-sm text-destructive">{driverRatingStatsError}</p>
+              <Button variant="outline" onClick={openDriverRatingStats}>
+                Reintentar
+              </Button>
+            </div>
+          ) : driverRatingStats ? (
+            <div className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-md border p-3">
+                  <p className="text-xs text-muted-foreground">Calificaciones recibidas</p>
+                  <p className="text-xl font-semibold">{driverRatingStats.totalRatings}</p>
+                </div>
+                <div className="rounded-md border p-3">
+                  <p className="text-xs text-muted-foreground">Promedio general</p>
+                  <p className="text-xl font-semibold">
+                    {driverRatingStats.averageRating?.toFixed(2) ?? "—"} / 5
+                  </p>
+                </div>
+                <div className="rounded-md border p-3">
+                  <p className="text-xs text-muted-foreground">Choferes calificados</p>
+                  <p className="text-xl font-semibold">{driverRatingStats.ratedDrivers}</p>
+                </div>
+                <div className="rounded-md border p-3">
+                  <p className="text-xs text-muted-foreground">Choferes inscritos</p>
+                  <p className="text-xl font-semibold">{driverRatingStats.registeredDrivers}</p>
+                </div>
+              </div>
               {driverRatingStats.totalRatings > 0 ? (
                 <div className="overflow-x-auto">
                   <svg
                     id="driver-rating-chart"
                     xmlns="http://www.w3.org/2000/svg"
                     width="760"
-                    height="360"
-                    viewBox="0 0 760 360"
+                    height="430"
+                    viewBox="0 0 760 430"
                     role="img"
                     aria-label="Distribución total y porcentual de calificaciones de choferes"
                     className="block min-w-[700px] bg-white"
+                    fontFamily="Helvetica, Arial, sans-serif"
                   >
-                    <rect width="760" height="360" fill="#ffffff" />
+                    <rect width="760" height="430" fill="#ffffff" />
                     <text x="30" y="28" fontSize="18" fontWeight="600" fill="#111827">
                       Calificaciones de usuarios a choferes
-                    </text>
-                    <text x="30" y="50" fontSize="12" fill="#475569">
-                      Total: {driverRatingStats.totalRatings} · Promedio:{" "}
-                      {driverRatingStats.averageRating?.toFixed(2)} / 5
                     </text>
                     <line x1="35" y1="280" x2="735" y2="280" stroke="#cbd5e1" />
                     {driverRatingStats.buckets.map((bucket, index) => {
@@ -1014,6 +1243,64 @@ function UserTable({
                         </g>
                       );
                     })}
+                    <line x1="35" y1="340" x2="735" y2="340" stroke="#e2e8f0" />
+                    <text x="35" y="360" fontSize="13" fontWeight="600" fill="#111827">
+                      Nivel de satisfacción según calificaciones
+                    </text>
+                    {[
+                      {
+                        x: 35,
+                        label: "Positivas (4–5)",
+                        total: driverRatingSentimentTotals.positive,
+                        fill: "#f0fdf4",
+                        stroke: "#16a34a",
+                      },
+                      {
+                        x: 270,
+                        label: "Neutras (2,5–3,5)",
+                        total: driverRatingSentimentTotals.neutral,
+                        fill: "#fffbeb",
+                        stroke: "#d97706",
+                      },
+                      {
+                        x: 505,
+                        label: "Negativas (0,5–2)",
+                        total: driverRatingSentimentTotals.negative,
+                        fill: "#fef2f2",
+                        stroke: "#dc2626",
+                      },
+                    ].map((item) => (
+                      <g key={item.label}>
+                        <rect
+                          x={item.x}
+                          y="370"
+                          width="220"
+                          height="48"
+                          rx="5"
+                          fill={item.fill}
+                          stroke={item.stroke}
+                        />
+                        <text
+                          x={item.x + 110}
+                          y="390"
+                          textAnchor="middle"
+                          fontSize="12"
+                          fill="#334155"
+                        >
+                          {item.label}
+                        </text>
+                        <text
+                          x={item.x + 110}
+                          y="409"
+                          textAnchor="middle"
+                          fontSize="14"
+                          fontWeight="600"
+                          fill="#111827"
+                        >
+                          Total: {item.total}
+                        </text>
+                      </g>
+                    ))}
                   </svg>
                 </div>
               ) : (
@@ -1021,52 +1308,44 @@ function UserTable({
                   Todavía no hay calificaciones registradas.
                 </p>
               )}
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[420px] text-sm">
-                  <thead>
-                    <tr className="border-b text-left text-xs uppercase text-muted-foreground">
-                      <th className="py-2 pr-3">Calificación</th>
-                      <th className="py-2 pr-3">Total</th>
-                      <th className="py-2">Porcentaje</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y">
-                    {driverRatingStats.buckets.map((bucket) => (
-                      <tr key={bucket.rating}>
-                        <td className="py-2 pr-3">
-                          {bucket.rating.toLocaleString("es")} estrellas
-                        </td>
-                        <td className="py-2 pr-3">{bucket.count}</td>
-                        <td className="py-2">{bucket.percentage.toFixed(2)}%</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
               <section className="space-y-3 border-t pt-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h3 className="font-semibold">Ranking de choferes</h3>
                     <p className="text-xs text-muted-foreground">
-                      Ordenado por promedio de estrellas; los empates se ordenan por cantidad de
-                      calificaciones.
+                      Orden {driverRatingOrder === "best" ? "descendente" : "ascendente"} por
+                      promedio; los empates se ordenan por cantidad de calificaciones.
                     </p>
                   </div>
-                  <Select
-                    value={driverRatingRankingLimit}
-                    onValueChange={(value) =>
-                      setDriverRatingRankingLimit(value as DriverRatingRankingLimit)
-                    }
-                  >
-                    <SelectTrigger className="w-36" aria-label="Cantidad de choferes del ranking">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="10">Top 10</SelectItem>
-                      <SelectItem value="20">Top 20</SelectItem>
-                      <SelectItem value="all">Todos</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  <div className="flex flex-wrap gap-2">
+                    <Select
+                      value={driverRatingOrder}
+                      onValueChange={(value) => setDriverRatingOrder(value as DriverRatingOrder)}
+                    >
+                      <SelectTrigger className="w-40" aria-label="Orden de calificaciones">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="worst">Ascendente</SelectItem>
+                        <SelectItem value="best">Descendente</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <Select
+                      value={driverRatingRankingLimit}
+                      onValueChange={(value) =>
+                        setDriverRatingRankingLimit(value as DriverRatingRankingLimit)
+                      }
+                    >
+                      <SelectTrigger className="w-36" aria-label="Cantidad de choferes del ranking">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="10">Top 10</SelectItem>
+                        <SelectItem value="20">Top 20</SelectItem>
+                        <SelectItem value="all">Todos</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
                 </div>
                 <div className="flex flex-wrap justify-end gap-2">
                   <Button
@@ -2221,6 +2500,13 @@ type TransactionSummary = {
   amount: number;
 };
 
+type CategoryFareSummary = {
+  category: Category;
+  registeredPassengers: number;
+  companions: number;
+  totalPassengers: number;
+};
+
 function styleReportWorksheet(XLSX: typeof XLSXStyle, sheet: XLSXStyle.WorkSheet) {
   const reference = sheet["!ref"];
   if (!reference) return;
@@ -2612,13 +2898,18 @@ function TransactionsPanel() {
     return { key: "all", label: "Todos" };
   }
 
-  function getFareLines(transaction: TxRow): FareLine[] {
+  function getDetailedFareLines(transaction: TxRow): FareLine[] {
     const lines: FareLine[] = [];
     if (Array.isArray(transaction.fare_breakdown)) {
       for (const item of transaction.fare_breakdown) {
         if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
         const { category, kind, tickets, amount } = item;
-        if (typeof category !== "string" || typeof kind !== "string") continue;
+        if (
+          typeof category !== "string" ||
+          (kind !== "titular" && kind !== "acompanante")
+        ) {
+          continue;
+        }
         lines.push({
           category,
           kind,
@@ -2627,6 +2918,11 @@ function TransactionsPanel() {
         });
       }
     }
+    return lines;
+  }
+
+  function getFareLines(transaction: TxRow): FareLine[] {
+    const lines = getDetailedFareLines(transaction);
     return lines.length > 0
       ? lines
       : [
@@ -2713,6 +3009,42 @@ function TransactionsPanel() {
 
   const generalSummaryRows = buildSummary(rows, "none");
   const summaryRows = buildSummary(filteredRows, breakdown);
+  const categoryFareSummary: CategoryFareSummary[] =
+    breakdown === "category"
+      ? ALL_CATEGORIES.filter((category) => selectedCategories.includes(category)).map(
+          (category) => ({
+            category,
+            registeredPassengers: 0,
+            companions: 0,
+            totalPassengers: 0,
+          }),
+        )
+      : [];
+  const categoryFareTotals = new Map<string, CategoryFareSummary>();
+  for (const summary of categoryFareSummary) {
+    categoryFareTotals.set(summary.category, summary);
+  }
+  if (breakdown === "category") {
+    for (const transaction of filteredRows) {
+      const detailedLines = getDetailedFareLines(transaction);
+      if (detailedLines.length > 0) {
+        for (const line of detailedLines) {
+          const summary = categoryFareTotals.get(line.category);
+          if (!summary) continue;
+          if (line.kind === "acompanante") summary.companions += line.tickets;
+          else summary.registeredPassengers += line.tickets;
+        }
+      } else {
+        const summary = categoryFareTotals.get(transaction.category);
+        if (!summary) continue;
+        summary.registeredPassengers += 1;
+        summary.companions += Math.max(0, Number(transaction.tickets) - 1);
+      }
+    }
+    for (const summary of categoryFareSummary) {
+      summary.totalPassengers = summary.registeredPassengers + summary.companions;
+    }
+  }
 
   async function exportExcel() {
     try {
@@ -2850,6 +3182,26 @@ function TransactionsPanel() {
         ]),
         [22, 18, 28, 22, 28, 42, 12, 14, 14, 14, 45],
       );
+
+      if (breakdown === "category") {
+        addBrandedWorksheet(
+          "Totales categorías",
+          "Totales por categoría",
+          [
+            "Categoría",
+            "Pasajeros registrados",
+            "Acompañantes",
+            "Total de pasajeros",
+          ],
+          categoryFareSummary.map((summary) => [
+            nombre(summary.category),
+            summary.registeredPassengers,
+            summary.companions,
+            summary.totalPassengers,
+          ]),
+          [24, 24, 18, 22],
+        );
+      }
 
       addBrandedWorksheet(
         "Resumen",
@@ -3205,10 +3557,10 @@ function TransactionsPanel() {
   const graphSvgWidth = 900;
   const graphSvgHeight =
     effectiveGraphStyle === "pie"
-      ? Math.max(340, 75 + graphData.length * 28)
+      ? Math.max(360, 80 + graphData.length * 34)
       : graphAnalysis === "transactions-date"
         ? 390
-        : Math.max(300, 90 + graphData.length * 40);
+        : Math.max(360, 120 + graphData.length * 52);
   const chartTitle = {
     "passenger-category": "Pasajeros por categoría",
     "revenue-category": "Recaudación por categoría",
@@ -3291,22 +3643,75 @@ function TransactionsPanel() {
       return;
     }
 
-    const imageUrl = URL.createObjectURL(
-      new Blob([new XMLSerializer().serializeToString(svg)], {
-        type: "image/svg+xml;charset=utf-8",
-      }),
-    );
+    let imageUrl: string | null = null;
     try {
+      const exportSvg = svg.cloneNode(true) as SVGSVGElement;
+      const graphWidth = svg.viewBox.baseVal.width;
+      const graphHeight = svg.viewBox.baseVal.height;
+      const exportHeight = graphHeight + 90;
+      exportSvg.setAttribute("width", String(graphWidth * 2));
+      exportSvg.setAttribute("height", String(exportHeight * 2));
+      exportSvg.setAttribute("viewBox", `0 0 ${graphWidth} ${exportHeight}`);
+
+      const graph = document.createElementNS("http://www.w3.org/2000/svg", "g");
+      graph.setAttribute("transform", "translate(0 90)");
+      Array.from(exportSvg.childNodes).forEach((child) => graph.appendChild(child));
+      exportSvg.appendChild(graph);
+
+      const logo = await loadReportLogoDataUrl();
+      const createSvgElement = (name: string, attributes: Record<string, string>) => {
+        const element = document.createElementNS("http://www.w3.org/2000/svg", name);
+        Object.entries(attributes).forEach(([attribute, value]) =>
+          element.setAttribute(attribute, value),
+        );
+        return element;
+      };
+      const header = createSvgElement("g", {});
+      header.appendChild(
+        createSvgElement("image", {
+          x: "24",
+          y: "14",
+          width: "44",
+          height: "44",
+          href: logo,
+        }),
+      );
+      const brand = createSvgElement("text", {
+        x: "80",
+        y: "31",
+        "font-size": "16",
+        "font-weight": "600",
+        fill: "#0758a5",
+      });
+      brand.textContent = "QR Pago Justo";
+      header.appendChild(brand);
+      const title = createSvgElement("text", {
+        x: "80",
+        y: "55",
+        "font-size": "18",
+        "font-weight": "600",
+        fill: "#111827",
+      });
+      title.textContent = chartTitle;
+      header.appendChild(title);
+      exportSvg.insertBefore(header, graph);
+
+      const svgUrl = URL.createObjectURL(
+        new Blob([new XMLSerializer().serializeToString(exportSvg)], {
+          type: "image/svg+xml;charset=utf-8",
+        }),
+      );
+      imageUrl = svgUrl;
       const image = new Image();
       await new Promise<void>((resolve, reject) => {
         image.onload = () => resolve();
         image.onerror = () => reject(new Error("No se pudo preparar la imagen de la gráfica"));
-        image.src = imageUrl;
+        image.src = svgUrl;
       });
 
       const canvas = document.createElement("canvas");
-      canvas.width = svg.viewBox.baseVal.width;
-      canvas.height = svg.viewBox.baseVal.height;
+      canvas.width = exportSvg.width.baseVal.value;
+      canvas.height = exportSvg.height.baseVal.value;
       const context = canvas.getContext("2d");
       if (!context) throw new Error("No se pudo crear la imagen para descargar");
       context.fillStyle = "#ffffff";
@@ -3328,7 +3733,7 @@ function TransactionsPanel() {
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "No se pudo descargar la gráfica");
     } finally {
-      URL.revokeObjectURL(imageUrl);
+      if (imageUrl) URL.revokeObjectURL(imageUrl);
     }
   }
 
@@ -3379,6 +3784,34 @@ function TransactionsPanel() {
         }
       }
 
+      pdf.setFont("helvetica", "bold");
+      if (breakdown === "category") {
+        writeText("Totales por categoría", margins, 12);
+        y += 2;
+        y = drawBorderedPdfTable(
+          pdf,
+          [
+            { title: "Categoría", width: 1.2 },
+            { title: "Pasajeros registrados", width: 1.8 },
+            { title: "Acompañantes", width: 1.3 },
+            { title: "Total de pasajeros", width: 1.5 },
+          ],
+          categoryFareSummary.map((summary) => [
+            nombre(summary.category),
+            String(summary.registeredPassengers),
+            String(summary.companions),
+            String(summary.totalPassengers),
+          ]),
+          {
+            x: margins,
+            y,
+            width: pageWidth - margins * 2,
+            pageHeight,
+            bottomMargin: margins,
+          },
+        );
+        y += 6;
+      }
       pdf.setFont("helvetica", "bold");
       writeText("Detalle de transacciones", margins, 12);
       y += 2;
@@ -3810,7 +4243,7 @@ function TransactionsPanel() {
         )}
       </div>
       <Dialog open={chartOpen} onOpenChange={setChartOpen}>
-        <DialogContent className="max-h-[90vh] w-[95vw] max-w-3xl overflow-y-auto border-brand-blue/20">
+        <DialogContent className="max-h-[90vh] w-[95vw] max-w-5xl overflow-y-auto border-brand-blue/20">
           <DialogHeader>
             <DialogTitle>{chartTitle}</DialogTitle>
           </DialogHeader>
@@ -3932,7 +4365,7 @@ function TransactionsPanel() {
               Cargando transacciones...
             </p>
           ) : graphTotal > 0 ? (
-            <div className="w-full min-w-0">
+            <div className="w-full min-w-0 overflow-x-auto">
               <svg
                 id="admin-transactions-chart"
                 xmlns="http://www.w3.org/2000/svg"
@@ -3941,7 +4374,8 @@ function TransactionsPanel() {
                 viewBox={`0 0 ${graphSvgWidth} ${graphSvgHeight}`}
                 role="img"
                 aria-label={chartTitle}
-                className="block h-auto w-full max-w-full bg-white"
+                className="block h-auto min-w-[900px] bg-white"
+                fontFamily="Helvetica, Arial, sans-serif"
               >
                 <rect width={graphSvgWidth} height={graphSvgHeight} fill="#ffffff" />
                 {effectiveGraphStyle === "pie" ? (
@@ -3980,13 +4414,13 @@ function TransactionsPanel() {
                         <g key={`legend-${entry.key}`}>
                           <rect
                             x="330"
-                            y={38 + index * 28}
+                            y={40 + index * 32}
                             width="14"
                             height="14"
                             rx="2"
                             fill={entry.color}
                           />
-                          <text x="354" y={50 + index * 28} fontSize="12" fill="#111827">
+                          <text x="354" y={52 + index * 32} fontSize="16" fill="#111827">
                             <title>{entry.label}</title>
                             {`${entry.label.slice(0, 38)}: ${graphAnalysis === "revenue-category" ? `Bs ${entry.value.toFixed(2)}` : entry.value} (${((entry.value / graphTotal) * 100).toFixed(1)}%)`}
                           </text>
@@ -4000,7 +4434,7 @@ function TransactionsPanel() {
                       return (
                         <g key={`grid-${line}`}>
                           <line x1="60" y1={y} x2="870" y2={y} stroke="#e2e8f0" />
-                          <text x="48" y={y + 4} textAnchor="end" fontSize="11" fill="#64748b">
+                          <text x="48" y={y + 5} textAnchor="end" fontSize="15" fill="#64748b">
                             {Math.round((maxGraphValue * line) / 3)}
                           </text>
                         </g>
@@ -4047,7 +4481,7 @@ function TransactionsPanel() {
                                   x={pointX(index)}
                                   y="330"
                                   textAnchor="middle"
-                                  fontSize="10"
+                                  fontSize="14"
                                   fill="#475569"
                                 >
                                   {entry.label.slice(0, 16)}
@@ -4063,7 +4497,7 @@ function TransactionsPanel() {
                   <>
                     {(() => {
                       const barWidth = 555;
-                      const rowHeight = 40;
+                      const rowHeight = 52;
                       return graphData.map((entry, index) => {
                         const y = 28 + index * rowHeight;
                         const width = (entry.value / maxGraphValue) * barWidth;
@@ -4084,7 +4518,7 @@ function TransactionsPanel() {
                               {entry.label}: {valueLabel}
                               {isStacked ? ` · Activos ${active} · Suspendidos ${suspended}` : ""}
                             </title>
-                            <text x="18" y={y + 14} fontSize="12" fill="#111827">
+                            <text x="18" y={y + 19} fontSize="16" fill="#111827">
                               {entry.label.length > 32
                                 ? `${entry.label.slice(0, 31)}…`
                                 : entry.label}
@@ -4093,7 +4527,7 @@ function TransactionsPanel() {
                               x="250"
                               y={y}
                               width={isStacked ? barWidth : width}
-                              height="20"
+                              height="28"
                               rx="4"
                               fill={isStacked ? "#f1f5f9" : entry.color}
                             />
@@ -4103,7 +4537,7 @@ function TransactionsPanel() {
                                   x="250"
                                   y={y}
                                   width={activeWidth}
-                                  height="20"
+                                  height="28"
                                   rx="4"
                                   fill="#16a34a"
                                 />
@@ -4111,19 +4545,19 @@ function TransactionsPanel() {
                                   x={250 + activeWidth}
                                   y={y}
                                   width={suspendedWidth}
-                                  height="20"
+                                  height="28"
                                   rx="4"
                                   fill="#f97316"
                                 />
-                                <text x="820" y={y + 14} fontSize="11" fill="#111827">
+                                <text x="820" y={y + 19} fontSize="15" fill="#111827">
                                   {active} / {suspended}
                                 </text>
                               </>
                             ) : (
                               <text
                                 x={Math.min(250 + width + 8, 820)}
-                                y={y + 14}
-                                fontSize="11"
+                                y={y + 19}
+                                fontSize="15"
                                 fill="#111827"
                               >
                                 {valueLabel}
@@ -4143,7 +4577,7 @@ function TransactionsPanel() {
                           rx="2"
                           fill="#16a34a"
                         />
-                        <text x="268" y={graphSvgHeight - 18} fontSize="11" fill="#111827">
+                        <text x="268" y={graphSvgHeight - 18} fontSize="15" fill="#111827">
                           Activos
                         </text>
                         <rect
@@ -4154,7 +4588,7 @@ function TransactionsPanel() {
                           rx="2"
                           fill="#f97316"
                         />
-                        <text x="358" y={graphSvgHeight - 18} fontSize="11" fill="#111827">
+                        <text x="358" y={graphSvgHeight - 18} fontSize="15" fill="#111827">
                           Suspendidos
                         </text>
                       </>
